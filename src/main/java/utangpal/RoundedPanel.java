@@ -1,14 +1,18 @@
 package utangpal;
 
-import javax.swing.*;
-import java.awt.*;
+import java.awt.Color;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.LayoutManager;
+import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.geom.RoundRectangle2D;
 
-/** A card with rounded corners (children are clipped to the curve), a thin border and an optional colored left edge. */
+import javax.swing.JPanel;
+
+/** White card with rounded corners (children are clipped to the curve) and a thin border. */
 public class RoundedPanel extends JPanel {
     private final int arc;
-    private Color accent;
-    private final Color edge = new Color(0xCFE8D9);
 
     public RoundedPanel(LayoutManager lm, Color fill, int arc) {
         super(lm);
@@ -17,10 +21,8 @@ public class RoundedPanel extends JPanel {
         setBackground(fill);
     }
 
-    public RoundedPanel accent(Color c) { accent = c; return this; }
-
-    private Shape shape(double inset) {
-        return new RoundRectangle2D.Double(inset, inset, getWidth() - 2 * inset - 1 + 1, getHeight() - 2 * inset - 1 + 1, arc, arc);
+    private Shape shape() {
+        return new RoundRectangle2D.Double(0, 0, getWidth(), getHeight(), arc, arc);
     }
 
     @Override
@@ -28,19 +30,14 @@ public class RoundedPanel extends JPanel {
         Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2.setColor(getBackground());
-        g2.fill(shape(0));
-        if (accent != null) {
-            g2.clip(shape(0));
-            g2.setColor(accent);
-            g2.fillRect(0, 0, 7, getHeight());
-        }
+        g2.fill(shape());
         g2.dispose();
     }
 
     @Override
     protected void paintChildren(Graphics g) {
         Graphics2D g2 = (Graphics2D) g.create();
-        g2.clip(shape(0));
+        g2.clip(shape());
         super.paintChildren(g2);
         g2.dispose();
     }
@@ -50,7 +47,7 @@ public class RoundedPanel extends JPanel {
         super.paint(g);
         Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g2.setColor(edge);
+        g2.setColor(Theme.LINE);
         g2.draw(new RoundRectangle2D.Double(0.5, 0.5, getWidth() - 1, getHeight() - 1, arc, arc));
         g2.dispose();
     }

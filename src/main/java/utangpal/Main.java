@@ -1,8 +1,10 @@
 package utangpal;
 
+import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
+
 import com.formdev.flatlaf.FlatLaf;
 import com.formdev.flatlaf.FlatLightLaf;
-import javax.swing.*;
 
 public class Main {
     public static void main(String[] args) {
@@ -15,6 +17,10 @@ public class Main {
         UIManager.put("ScrollBar.thumbInsets", new java.awt.Insets(2, 2, 2, 2));
         UIManager.put("ScrollBar.width", 12);
         UIManager.put("ScrollBar.showButtons", false);
+        UIManager.put("Table.selectionInactiveBackground", new java.awt.Color(0xECFDF5));
+        UIManager.put("Table.selectionInactiveForeground", Theme.INK);
+        UIManager.put("TableHeader.separatorColor", java.awt.Color.WHITE);
+        UIManager.put("TableHeader.bottomSeparatorColor", Theme.LINE);
         SwingUtilities.invokeLater(() -> new LoginFrame().setVisible(true));
     }
 }

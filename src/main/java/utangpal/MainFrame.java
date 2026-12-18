@@ -1,11 +1,36 @@
 package utangpal;
 
-import javax.swing.*;
-import javax.swing.border.EmptyBorder;
-import java.awt.*;
+import java.awt.BorderLayout;
+import java.awt.CardLayout;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.GridLayout;
+import java.awt.Toolkit;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
+
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.Icon;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JPasswordField;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
 
 public class MainFrame extends JFrame {
     final CardLayout cards = new CardLayout();
@@ -22,7 +47,7 @@ public class MainFrame extends JFrame {
         setSize(1280, 760);
         setLocationRelativeTo(null);
 
-        dash = new Dashboard();
+        dash = new Dashboard(who);
 
         // ---- Borrowers ----
         JButton addB = Theme.btn("+ Add Borrower", Theme.INDIGO), delB = Theme.btn("Delete", Theme.RED),
@@ -34,7 +59,8 @@ public class MainFrame extends JFrame {
 
         // ---- Fund sources ----
         JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN), delF = Theme.btn("Delete", Theme.RED);
-        funds = new DataPage("JPCS Funds Sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF);
+        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF)
+        .heading("JPCS Funds Sources", "Where the lending budget comes from and how much is still available.");
         addF.addActionListener(e -> addFund());
         moreF.addActionListener(e -> moreFunds());
         delF.addActionListener(e -> deleteFund());
@@ -54,10 +80,12 @@ public class MainFrame extends JFrame {
 
         // ---- Payments / Interest / Notifications ----
         JButton delP = Theme.btn("Delete Payment", Theme.RED);
-        payments = new DataPage("Payment History", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date"}, Dao::payments, delP);
-        delP.addActionListener(e -> deletePayment());
-        interest = new DataPage("Interest Log", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest"}, Dao::interestLog);
-        notifs = new DataPage("Notifications Log", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications);
+        payments = new DataPage("All payments", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date"}, Dao::payments, delP)
+        .heading("Payments", "Every payment recorded against a loan.");        delP.addActionListener(e -> deletePayment());
+        interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest"}, Dao::interestLog)
+        .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
+        notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
+        .heading("Notifications", "Gmail reminders and interest notices sent to borrowers.");
 
         content.setBackground(Theme.BG);
         content.add(dash, "dash");
@@ -122,13 +150,13 @@ public class MainFrame extends JFrame {
         nav(side, "Notifications", "n", NavButton.Kind.BELL);
         navButtons.get(0).setActive(true);
         side.add(Box.createVerticalGlue());
-        JButton run = Theme.btn("Run Auto-Tasks Now", Theme.INDIGO);
+        JButton run = Theme.sideBtn("Run Auto-Tasks Now", true);
         run.setAlignmentX(0f);
         run.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
         run.addActionListener(e -> runAutoTasks(true));
         side.add(run);
 
-        JButton pw = Theme.btn("Change Password", Theme.NAVY);
+        JButton pw = Theme.sideBtn("Change Password", false);
         pw.setAlignmentX(0f);
         pw.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
         pw.addActionListener(e -> changePassword());

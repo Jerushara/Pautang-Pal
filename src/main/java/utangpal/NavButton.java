@@ -1,10 +1,27 @@
 package utangpal;
 
-import javax.swing.*;
-import java.awt.*;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Insets;
+import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.awt.geom.*;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
+
+import javax.swing.Icon;
+import javax.swing.JButton;
+import javax.swing.SwingConstants;
 
 /** Sidebar button with a drawn vector icon, a hover effect and a highlighted "active" state. */
 public class NavButton extends JButton {
@@ -18,7 +35,7 @@ public class NavButton extends JButton {
         setIconTextGap(12);
         setForeground(Color.WHITE);
         setHorizontalAlignment(SwingConstants.LEFT);
-        setFont(getFont().deriveFont(Font.BOLD, 15f));
+        setFont(Theme.sans(Font.BOLD, 14f));
         setMargin(new Insets(0, 12, 0, 8));
         setContentAreaFilled(false);
         setBorderPainted(false);
@@ -40,8 +57,8 @@ public class NavButton extends JButton {
         Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         if (active || hover) {
-            g2.setColor(new Color(255, 255, 255, active ? 46 : 22));
-            g2.fillRoundRect(0, 0, getWidth(), getHeight(), 16, 16);
+            g2.setColor(new Color(255, 255, 255, active ? 52 : 24));
+            g2.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
         }
         if (active) {                       // thin bar sa wala
             g2.setColor(new Color(0x6EE7B7));
