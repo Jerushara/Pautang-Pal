@@ -194,12 +194,6 @@ public class MainFrame extends JFrame {
         nav(side, "Notifications", "n", NavButton.Kind.BELL);
         navButtons.get(0).setActive(true);
         side.add(Box.createVerticalGlue());
-        JButton run = Theme.sideBtn("Run Auto-Tasks Now", true);
-        run.setAlignmentX(0f);
-        run.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
-        run.addActionListener(e -> runAutoTasks(true));
-        side.add(run);
-
         JButton pw = Theme.sideBtn("Change Password", false);
         pw.setAlignmentX(0f);
         pw.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
