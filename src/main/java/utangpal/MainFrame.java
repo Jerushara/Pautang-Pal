@@ -1,0 +1,382 @@
+package utangpal;
+
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import java.awt.*;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Locale;
+
+public class MainFrame extends JFrame {
+    final CardLayout cards = new CardLayout();
+    final JPanel content = new JPanel(cards);
+    final String who;
+    final List<NavButton> navButtons = new java.util.ArrayList<>();
+    Dashboard dash;
+    DataPage borrowers, funds, loans, payments, interest, notifs;
+
+    public MainFrame(String who) {
+        super("PautangPal - JPCS-OCC Lending Ledger");
+        this.who = who;
+        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        setSize(1280, 760);
+        setLocationRelativeTo(null);
+
+        dash = new Dashboard();
+
+        // ---- Borrowers ----
+        JButton addB = Theme.btn("+ Add Borrower", Theme.INDIGO), delB = Theme.btn("Delete", Theme.RED),
+                editB = Theme.btn("Edit", Theme.AMBER);
+        borrowers = new DataPage("Borrowers", new String[]{"ID", "Student ID", "Name", "Yr & Section", "Email"}, Dao::borrowers, addB, editB, delB);
+        addB.addActionListener(e -> addBorrower());
+        editB.addActionListener(e -> editBorrower());
+        delB.addActionListener(e -> deleteBorrower());
+
+        // ---- Fund sources ----
+        JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN), delF = Theme.btn("Delete", Theme.RED);
+        funds = new DataPage("JPCS Funds Sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF);
+        addF.addActionListener(e -> addFund());
+        moreF.addActionListener(e -> moreFunds());
+        delF.addActionListener(e -> deleteFund());
+
+        // ---- Loans ----
+        JButton newL = Theme.btn("+ New Loan", Theme.INDIGO), payL = Theme.btn("Record Payment", Theme.GREEN),
+                notifL = Theme.btn("Notify", Theme.AMBER), allL = Theme.btn("Show All", Theme.NAVY),
+                copyL = Theme.btn("Copy Message", Theme.NAVY);
+        loans = new DataPage("Loans (selected borrower)", new String[]{"ID", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Balance", "Due", "Next Interest", "Status"},
+                () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); }, newL, payL, notifL, copyL, allL);
+        borrowers.onSelect = () -> loans.refresh();
+        allL.addActionListener(e -> borrowers.t.clearSelection());
+        newL.addActionListener(e -> newLoan());
+        payL.addActionListener(e -> recordPayment());
+        notifL.addActionListener(e -> notifySelected());
+        copyL.addActionListener(e -> copyMessage());
+
+        // ---- Payments / Interest / Notifications ----
+        JButton delP = Theme.btn("Delete Payment", Theme.RED);
+        payments = new DataPage("Payment History", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date"}, Dao::payments, delP);
+        delP.addActionListener(e -> deletePayment());
+        interest = new DataPage("Interest Log", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest"}, Dao::interestLog);
+        notifs = new DataPage("Notifications Log", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications);
+
+        content.setBackground(Theme.BG);
+        content.add(dash, "dash");
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, borrowers, loans);
+        split.setResizeWeight(0.42);
+        split.setDividerSize(8);
+        split.setBorder(null);
+        content.add(split, "b");
+        content.add(funds, "f");
+        SwingUtilities.invokeLater(() -> split.setDividerLocation(0.42));
+        content.add(payments, "p");
+        content.add(interest, "i");
+        content.add(notifs, "n");
+
+        // ---- Sidebar ----
+        JPanel side = new JPanel() {
+            protected void paintComponent(Graphics g) { Theme.paintBrandBg(g, getWidth(), getHeight(), false); }
+        };
+        side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
+        side.setBackground(Theme.NAVY);
+        side.setBorder(new EmptyBorder(24, 16, 24, 16));
+        side.setPreferredSize(new Dimension(250, 0));
+        JLabel logo = new JLabel("PautangPal");
+        logo.setForeground(Color.WHITE);
+        logo.setFont(Theme.serif(Font.BOLD, 22f));
+        logo.setAlignmentX(0f);
+        JLabel hi = new JLabel("Hi, " + who);
+        hi.setForeground(new Color(0x6EE7B7));
+        hi.setAlignmentX(0f);
+        JPanel names = new JPanel();
+        names.setOpaque(false);
+        names.setLayout(new BoxLayout(names, BoxLayout.Y_AXIS));
+        names.add(Box.createVerticalGlue());
+        names.add(logo);
+        names.add(hi);
+        names.add(Box.createVerticalGlue());
+        JPanel head = new JPanel(new BorderLayout(12, 0));
+        head.setOpaque(false);
+        head.setAlignmentX(0f);
+        head.setMaximumSize(new Dimension(Integer.MAX_VALUE, 76));
+        Icon li = Theme.logoIcon(68);
+        if (li != null) { head.add(new JLabel(li), BorderLayout.WEST); setIconImage(Theme.logo(64).getImage()); }
+        head.add(names, BorderLayout.CENTER);
+        side.add(head);
+        JPanel rule = new JPanel();
+        rule.setBackground(Theme.GOLD);
+        rule.setPreferredSize(new Dimension(64, 3));
+        JPanel ruleBox = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+        ruleBox.setOpaque(false);
+        ruleBox.setAlignmentX(0f);
+        ruleBox.setPreferredSize(new Dimension(10, 3));
+        ruleBox.setMaximumSize(new Dimension(Integer.MAX_VALUE, 3));
+        ruleBox.add(rule);
+        side.add(Box.createVerticalStrut(14));
+        side.add(ruleBox);
+        side.add(Box.createVerticalStrut(24));
+        nav(side, "Dashboard", "dash", NavButton.Kind.DASHBOARD);
+        nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
+        nav(side, "JPCS Funds Sources", "f", NavButton.Kind.FUNDS);
+        nav(side, "Payments", "p", NavButton.Kind.PAYMENT);
+        nav(side, "Interest Log", "i", NavButton.Kind.PERCENT);
+        nav(side, "Notifications", "n", NavButton.Kind.BELL);
+        navButtons.get(0).setActive(true);
+        side.add(Box.createVerticalGlue());
+        JButton run = Theme.btn("Run Auto-Tasks Now", Theme.INDIGO);
+        run.setAlignmentX(0f);
+        run.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        run.addActionListener(e -> runAutoTasks(true));
+        side.add(run);
+
+        JButton pw = Theme.btn("Change Password", Theme.NAVY);
+        pw.setAlignmentX(0f);
+        pw.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        pw.addActionListener(e -> changePassword());
+        side.add(Box.createVerticalStrut(8));
+        side.add(pw);
+
+        add(side, BorderLayout.WEST);
+        add(content, BorderLayout.CENTER);
+
+        // ---- Timer events: monthly interest + due-date reminders ----
+        javax.swing.Timer first = new javax.swing.Timer(5000, e -> runAutoTasks(false));
+        first.setRepeats(false);
+        first.start();
+        new javax.swing.Timer(60 * 60 * 1000, e -> runAutoTasks(false)).start();   // every hour
+        new javax.swing.Timer(30 * 1000, e -> refreshAll()).start();               // keep LAN officers' screens fresh
+        SwingUtilities.invokeLater(this::dueAlert);   // popup inig login kung naay due/overdue
+    }
+
+    /** Alerto sulod sa app (walay internet nga kinahanglan) */
+    void dueAlert() {
+        try {
+            int days = (int) Config.num("remind.days", 3);
+            List<Object[]> soon = Dao.dueSoon(days);
+            List<Object[]> late = Dao.rows("SELECT id FROM v_loans WHERE status='OVERDUE'");
+            if (soon.isEmpty() && late.isEmpty()) return;
+            StringBuilder sb = new StringBuilder();
+            if (!late.isEmpty()) sb.append("Overdue loans: ").append(late.size()).append("\n");
+            if (!soon.isEmpty()) sb.append("Due within ").append(days).append(" days: ").append(soon.size()).append("\n");
+            sb.append("\nPlease check the Dashboard.");
+            JOptionPane.showMessageDialog(this, sb.toString(), "Loans Requiring Attention", JOptionPane.WARNING_MESSAGE);
+        } catch (RuntimeException ignored) { }
+    }
+
+    /** Fired by the Timers (or by the sidebar button). Runs in the background so the UI never freezes. */
+    void runAutoTasks(boolean manual) {
+        if (!manual && "false".equalsIgnoreCase(Config.get("engine.enabled"))) return;
+        new Thread(() -> {
+            int i = 0, r = 0;
+            String err = null;
+            try { i = InterestEngine.run(); r = Reminder.runAll(); }
+            catch (Exception ex) { err = ex.getMessage(); }
+            final int fi = i, fr = r;
+            final String fe = err;
+            SwingUtilities.invokeLater(() -> {
+                refreshAll();
+                if (manual) JOptionPane.showMessageDialog(this,
+                        fe != null ? "Error: " + fe : "Loans charged with new interest: " + fi + "\nReminders sent: " + fr,
+                        "Auto-Tasks", JOptionPane.INFORMATION_MESSAGE);
+            });
+        }).start();
+    }
+
+    void nav(JPanel side, String text, String card, NavButton.Kind kind) {
+        NavButton b = new NavButton(text, kind);
+        b.setAlignmentX(0f);
+        b.addActionListener(e -> {
+            refreshAll();
+            cards.show(content, card);
+            for (NavButton n : navButtons) n.setActive(n == b);
+        });
+        navButtons.add(b);
+        side.add(b);
+        side.add(Box.createVerticalStrut(4));
+    }
+
+    void refreshAll() {
+        try { dash.refresh(); borrowers.refresh(); funds.refresh(); loans.refresh(); payments.refresh(); interest.refresh(); notifs.refresh(); }
+        catch (RuntimeException ignored) { }
+    }
+
+    boolean form(String title, String[] labels, JComponent... f) {
+        JPanel p = new JPanel(new GridLayout(labels.length, 2, 10, 10));
+        for (int i = 0; i < labels.length; i++) { p.add(new JLabel(labels[i])); p.add(f[i]); }
+        p.setPreferredSize(new Dimension(480, labels.length * 38));
+        return JOptionPane.showConfirmDialog(this, p, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION;
+    }
+    void err(Exception e) { JOptionPane.showMessageDialog(this, e.getMessage(), "Error", JOptionPane.ERROR_MESSAGE); }
+    void msg(String s) { JOptionPane.showMessageDialog(this, s); }
+
+    // ---------------- Borrowers ----------------
+    void addBorrower() { borrowerForm(-1, new Object[5]); }
+
+    void editBorrower() {
+        int id = borrowers.selectedId();
+        if (id < 0) { msg("Please select a borrower first."); return; }
+        for (Object[] r : Dao.borrowers()) if (((Number) r[0]).intValue() == id) { borrowerForm(id, r); return; }
+    }
+
+    /** id < 0 = bag-ong borrower. row = id, student no, name, yr & section, email */
+    void borrowerForm(int id, Object[] row) {
+        JTextField no = field(row[1]), name = field(row[2]), ys = field(row[3]), em = field(row[4]);
+        while (form(id < 0 ? "Add Borrower" : "Edit Borrower", new String[]{"Student ID", "Full name", "Yr & Section", "Gmail"}, no, name, ys, em)) {
+            try {
+                if (name.getText().isBlank()) throw new Exception("Name is required.");
+                if (!em.getText().isBlank() && !em.getText().trim().matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+"))
+                    throw new Exception("Invalid email format.");
+                if (id < 0) Dao.addBorrower(no.getText().trim(), name.getText().trim(), ys.getText().trim(), em.getText().trim());
+                else Dao.updateBorrower(id, no.getText().trim(), name.getText().trim(), ys.getText().trim(), em.getText().trim());
+                refreshAll();
+                return;
+            } catch (Exception e) { err(e); }
+        }
+    }
+    static JTextField field(Object v) { return new JTextField(v == null ? "" : v.toString()); }
+
+    void deleteBorrower() {
+        int id = borrowers.selectedId();
+        if (id < 0) { msg("Please select a borrower first."); return; }
+        try {
+            if (Dao.hasLoans(id)) { msg("Cannot delete: this borrower has loan records (including fully paid loans)."); return; }
+            if (JOptionPane.showConfirmDialog(this, "Delete this borrower?", "Confirm", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                Dao.deleteBorrower(id);
+                borrowers.t.clearSelection();
+                refreshAll();
+            }
+        } catch (RuntimeException e) { err(e); }
+    }
+
+    void changePassword() {
+        JPasswordField old = new JPasswordField(), a = new JPasswordField(), b = new JPasswordField();
+        if (!form("Change Password", new String[]{"Current password", "New password", "Confirm new password"}, old, a, b)) return;
+        try {
+            String np = new String(a.getPassword());
+            if (np.length() < 8) throw new Exception("Password must be at least 8 characters.");
+            if (!np.equals(new String(b.getPassword()))) throw new Exception("The new passwords do not match.");
+            if (!Dao.changePassword(who, new String(old.getPassword()), np)) throw new Exception("The current password is incorrect.");
+            msg("Password changed successfully.");
+        } catch (Exception e) { err(e); }
+    }
+
+    /** Positive amount lang; pwede naay comma (1,500.00) */
+    static double amount(String s) throws Exception {
+        String t = s.trim().replace(",", "");
+        if (!t.matches("\\d+(\\.\\d{1,2})?") || Double.parseDouble(t) <= 0)
+            throw new Exception("Enter a valid amount greater than 0.");
+        return Double.parseDouble(t);
+    }
+
+    // ---------------- Fund sources ----------------
+    void addFund() {
+        JTextField name = new JTextField(), desc = new JTextField(), amt = new JTextField();
+        if (!form("New Fund Source", new String[]{"Source (e.g. Membership Fees)", "Description", "Amount (PHP)"}, name, desc, amt)) return;
+        try {
+            if (name.getText().isBlank()) throw new Exception("Name is required.");
+            Dao.addFund(name.getText().trim(), desc.getText().trim(), amount(amt.getText()));
+            refreshAll();
+        } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
+    }
+
+    void moreFunds() {
+        int id = funds.selectedId();
+        if (id < 0) { msg("Please select a fund source first."); return; }
+        String s = JOptionPane.showInputDialog(this, "Amount to add (PHP)?");
+        if (s == null) return;
+        try {
+            double v = amount(s);
+            Dao.addToFund(id, v);
+            refreshAll();
+        } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
+    }
+
+    void deleteFund() {
+        int id = funds.selectedId();
+        if (id < 0) { msg("Please select a fund source first."); return; }
+        if (JOptionPane.showConfirmDialog(this, "Delete this fund source?", "Confirm", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        try { Dao.deleteFund(id); refreshAll(); }
+        catch (RuntimeException e) { msg("Cannot delete: loans were issued from this fund source."); }
+    }
+
+    // ---------------- Loans ----------------
+    void newLoan() {
+        List<Object[]> bs = Dao.borrowers(), fs = Dao.funds();
+        if (bs.isEmpty()) { msg("Please add a borrower first."); return; }
+        if (fs.isEmpty()) { msg("Please add a fund source first (JPCS Funds Sources page)."); return; }
+        JComboBox<String> cb = new JComboBox<>(), cf = new JComboBox<>();
+        for (Object[] b : bs) cb.addItem(b[0] + " - " + b[2]);
+        for (Object[] f : fs) cf.addItem(f[0] + " - " + f[1] + " (Available " + Theme.php(f[6]) + ")");
+        JTextField amt = new JTextField(), due = new JTextField(LocalDate.now().plusDays(30).toString()), why = new JTextField();
+        int sb = borrowers.selectedId();
+        for (int i = 0; i < cb.getItemCount(); i++) if (cb.getItemAt(i).startsWith(sb + " - ")) cb.setSelectedIndex(i);
+        if (!form("New Loan (5% monthly interest)", new String[]{"Borrower", "Fund Source", "Amount (PHP)", "Due date (yyyy-mm-dd)", "Purpose"},
+                cb, cf, amt, due, why)) return;
+        try {
+            int bid = Integer.parseInt(((String) cb.getSelectedItem()).split(" - ")[0]);
+            int fid = Integer.parseInt(((String) cf.getSelectedItem()).split(" - ")[0]);
+            double a = amount(amt.getText());
+            LocalDate dueDate;
+            try { dueDate = LocalDate.parse(due.getText().trim()); }
+            catch (java.time.format.DateTimeParseException x) { throw new Exception("Due date must be in yyyy-mm-dd format, e.g. " + LocalDate.now().plusDays(30)); }
+            if (dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
+            double avail = Dao.fundAvailable(fid);
+            if (a > avail + 0.005) throw new Exception("Insufficient funds. Available: " + Theme.php(avail));
+            Dao.addLoan(bid, fid, a, dueDate.toString(), why.getText().trim());
+            refreshAll();
+        } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
+    }
+
+    void recordPayment() {
+        int id = loans.selectedId();
+        if (id < 0) { msg("Please select a loan from the table."); return; }
+        double bal = ((Number) Dao.loanInfo(id).get(0)[2]).doubleValue();
+        if (bal <= 0) { msg("This loan is already fully paid."); return; }
+        JTextField amt = new JTextField(String.format(Locale.US, "%.2f", bal)), ref = new JTextField();
+        JComboBox<String> m = new JComboBox<>(new String[]{"CASH", "GCASH"});
+        JCheckBox ok = new JCheckBox("Yes, I have seen the receipt / cash");
+        if (!form("Record Payment", new String[]{"Amount (PHP)", "Method", "GCash reference no.", "Verified?"}, amt, m, ref, ok)) return;
+        try {
+            double v = amount(amt.getText());
+            if (v > bal + 0.005) throw new Exception("The amount exceeds the balance (" + Theme.php(bal) + ").");
+            String method = (String) m.getSelectedItem();
+            if (method.equals("GCASH")) {
+                if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
+                if (!ok.isSelected()) throw new Exception("Verify the GCash receipt first, then tick 'Verified'.");
+            }
+            Dao.addPayment(id, v, method, ref.getText().trim(), ok.isSelected(), who);
+            refreshAll();   // balance recalculates instantly (computed in the database view)
+        } catch (Exception e) { err(e); }
+    }
+
+    void notifySelected() {
+        int id = loans.selectedId();
+        if (id < 0) { msg("Please select a loan from the table."); return; }
+        new Thread(() -> {
+            String r = Reminder.notifyLoan(id, "MANUAL");
+            SwingUtilities.invokeLater(() -> { refreshAll(); JOptionPane.showMessageDialog(this, r, "Notification", JOptionPane.INFORMATION_MESSAGE); });
+        }).start();
+    }
+
+    /** Offline nga backup: i-copy ang mensahe, i-paste sa Messenger/text */
+    void copyMessage() {
+        int id = loans.selectedId();
+        if (id < 0) { msg("Please select a loan from the table."); return; }
+        String m = Reminder.draft(id);
+        if (m == null) { msg("This loan is already fully paid."); return; }
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new java.awt.datatransfer.StringSelection(m), null);
+        JTextArea ta = new JTextArea(m, 5, 40);
+        ta.setLineWrap(true);
+        ta.setWrapStyleWord(true);
+        ta.setEditable(false);
+        JOptionPane.showMessageDialog(this, new JScrollPane(ta), "Message copied - paste it into Messenger or a text", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    void deletePayment() {
+        int id = payments.selectedId();
+        if (id < 0) { msg("Please select a payment first."); return; }
+        if (JOptionPane.showConfirmDialog(this, "Delete this payment? The loan balance will increase again.", "Confirm", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+            Dao.deletePayment(id);
+            refreshAll();
+        }
+    }
+}
