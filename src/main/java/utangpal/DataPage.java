@@ -107,6 +107,11 @@ public class DataPage extends JPanel {
         t.setSelectionBackground(SEL);
         t.setSelectionForeground(Theme.INK);
 
+        // Keep the key in the model for row actions, but hide it from the table.
+        if (cols.length > 0 && "ID".equalsIgnoreCase(cols[0])) {
+            t.removeColumn(t.getColumnModel().getColumn(0));
+        }
+
         JTableHeader th = t.getTableHeader();
         th.setReorderingAllowed(false);
         th.setOpaque(true);

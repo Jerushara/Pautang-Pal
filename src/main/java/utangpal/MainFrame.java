@@ -9,6 +9,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
@@ -30,6 +31,8 @@ import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.border.EmptyBorder;
 
 public class MainFrame extends JFrame {
@@ -37,8 +40,10 @@ public class MainFrame extends JFrame {
     final JPanel content = new JPanel(cards);
     final String who;
     final List<NavButton> navButtons = new java.util.ArrayList<>();
+    final JLabel availableFundsTotal = new JLabel();
+    final JLabel eventExpensesTotal = new JLabel();
     Dashboard dash;
-    DataPage borrowers, funds, loans, payments, interest, notifs;
+    DataPage borrowers, funds, loans, payments, interest, notifs, eventExpenses;
 
     public MainFrame(String who) {
         super("PautangPal - JPCS-OCC Lending Ledger");
@@ -58,12 +63,34 @@ public class MainFrame extends JFrame {
         delB.addActionListener(e -> deleteBorrower());
 
         // ---- Fund sources ----
-        JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN), delF = Theme.btn("Delete", Theme.RED);
-        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF)
-        .heading("JPCS Funds Sources", "Where the lending budget comes from and how much is still available.");
+        JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN),
+                delF = Theme.btn("Delete", Theme.RED);
+        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF);
         addF.addActionListener(e -> addFund());
         moreF.addActionListener(e -> moreFunds());
         delF.addActionListener(e -> deleteFund());
+
+        JPanel fundTitle = new JPanel();
+        fundTitle.setLayout(new BoxLayout(fundTitle, BoxLayout.Y_AXIS));
+        fundTitle.setOpaque(false);
+        JLabel fundHeading = new JLabel("JPCS Funds Sources");
+        fundHeading.setFont(Theme.sans(Font.BOLD, 30f));
+        fundHeading.setForeground(Theme.INK);
+        JLabel fundSubtitle = new JLabel("Where the lending budget comes from and how much is still available.");
+        fundSubtitle.setFont(Theme.sans(Font.PLAIN, 14f));
+        fundSubtitle.setForeground(Theme.MUTED);
+        fundTitle.add(fundHeading);
+        fundTitle.add(Box.createVerticalStrut(2));
+        fundTitle.add(fundSubtitle);
+        JPanel fundMetrics = new JPanel(new GridLayout(1, 2, 12, 0));
+        fundMetrics.setOpaque(false);
+        fundMetrics.add(fundMetric("Available Funds", availableFundsTotal, Theme.INDIGO));
+        fundMetrics.add(fundMetric("Event Spending", eventExpensesTotal, Theme.AMBER));
+        JPanel fundHeader = new JPanel(new BorderLayout(0, 12));
+        fundHeader.setOpaque(false);
+        fundHeader.add(fundTitle, BorderLayout.NORTH);
+        fundHeader.add(fundMetrics, BorderLayout.CENTER);
+        funds.setBorder(new EmptyBorder(0, 0, 0, 0));
 
         // ---- Loans ----
         JButton newL = Theme.btn("+ New Loan", Theme.INDIGO), payL = Theme.btn("Record Payment", Theme.GREEN),
@@ -86,6 +113,21 @@ public class MainFrame extends JFrame {
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
         notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
         .heading("Notifications", "Gmail reminders and interest notices sent to borrowers.");
+        JButton addExpense = Theme.btn("+ Record Event Expense", Theme.AMBER);
+        eventExpenses = new DataPage("Event spending",
+                new String[]{"ID", "Event", "Description", "Amount", "Date", "Allocation", "Recorded By"},
+                Dao::fundExpenses, addExpense)
+                .tight();
+        addExpense.addActionListener(e -> recordFundExpense());
+        JSplitPane fundTables = new JSplitPane(JSplitPane.VERTICAL_SPLIT, funds, eventExpenses);
+        fundTables.setResizeWeight(0.58);
+        fundTables.setDividerSize(8);
+        fundTables.setBorder(null);
+        JPanel fundsScreen = new JPanel(new BorderLayout(0, 12));
+        fundsScreen.setBackground(Theme.BG);
+        fundsScreen.setBorder(new EmptyBorder(24, 28, 24, 28));
+        fundsScreen.add(fundHeader, BorderLayout.NORTH);
+        fundsScreen.add(fundTables, BorderLayout.CENTER);
 
         content.setBackground(Theme.BG);
         content.add(dash, "dash");
@@ -94,11 +136,13 @@ public class MainFrame extends JFrame {
         split.setDividerSize(8);
         split.setBorder(null);
         content.add(split, "b");
-        content.add(funds, "f");
+        content.add(fundsScreen, "f");
         SwingUtilities.invokeLater(() -> split.setDividerLocation(0.42));
+        SwingUtilities.invokeLater(() -> fundTables.setDividerLocation(0.58));
         content.add(payments, "p");
         content.add(interest, "i");
         content.add(notifs, "n");
+        updateFundSummary();
 
         // ---- Sidebar ----
         JPanel side = new JPanel() {
@@ -223,8 +267,36 @@ public class MainFrame extends JFrame {
     }
 
     void refreshAll() {
-        try { dash.refresh(); borrowers.refresh(); funds.refresh(); loans.refresh(); payments.refresh(); interest.refresh(); notifs.refresh(); }
+        try {
+            dash.refresh();
+            borrowers.refresh();
+            funds.refresh();
+            updateFundSummary();
+            loans.refresh();
+            payments.refresh();
+            interest.refresh();
+            notifs.refresh();
+            eventExpenses.refresh();
+        }
         catch (RuntimeException ignored) { }
+    }
+
+    private JPanel fundMetric(String title, JLabel value, Color valueColor) {
+        RoundedPanel card = new RoundedPanel(new BorderLayout(0, 4), Color.WHITE, 16);
+        card.setBorder(new EmptyBorder(12, 18, 12, 18));
+        JLabel heading = new JLabel(title.toUpperCase());
+        heading.setFont(Theme.tracked(Theme.sans(Font.BOLD, 11f), 0.06f));
+        heading.setForeground(Theme.MUTED);
+        value.setFont(Theme.sans(Font.BOLD, 23f));
+        value.setForeground(valueColor);
+        card.add(heading, BorderLayout.NORTH);
+        card.add(value, BorderLayout.CENTER);
+        return card;
+    }
+
+    private void updateFundSummary() {
+        availableFundsTotal.setText(Theme.peso(Dao.totalFundAvailable()));
+        eventExpensesTotal.setText(Theme.peso(Dao.totalEventExpenses()));
     }
 
     boolean form(String title, String[] labels, JComponent... f) {
@@ -323,7 +395,51 @@ public class MainFrame extends JFrame {
         if (id < 0) { msg("Please select a fund source first."); return; }
         if (JOptionPane.showConfirmDialog(this, "Delete this fund source?", "Confirm", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
         try { Dao.deleteFund(id); refreshAll(); }
-        catch (RuntimeException e) { msg("Cannot delete: loans were issued from this fund source."); }
+        catch (RuntimeException e) { msg("Cannot delete: loans or event expenses are linked to this fund source."); }
+    }
+
+    void recordFundExpense() {
+        BigDecimal available = Dao.totalFundAvailable();
+        JTextField event = new JTextField(), description = new JTextField(), amt = new JTextField();
+        JTextField date = new JTextField(LocalDate.now().toString());
+        JLabel preview = new JLabel();
+        updateExpensePreview(preview, amt.getText(), available);
+        amt.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
+            public void removeUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
+            public void changedUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
+        });
+        if (!form("Record Event Expense",
+                new String[]{"Event name", "Description", "Amount (PHP)", "Balance preview", "Date (yyyy-mm-dd)"},
+                event, description, amt, preview, date)) return;
+        try {
+            LocalDate expenseDate;
+            try { expenseDate = LocalDate.parse(date.getText().trim()); }
+            catch (java.time.format.DateTimeParseException e) {
+                throw new Exception("Date must use yyyy-mm-dd format, e.g. " + LocalDate.now());
+            }
+            Dao.recordFundExpense(event.getText().trim(), description.getText().trim(),
+                    amount(amt.getText()), java.sql.Date.valueOf(expenseDate), who);
+            refreshAll();
+        } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
+    }
+
+    private static void updateExpensePreview(JLabel preview, String input, BigDecimal available) {
+        String normalized = input.trim().replace(",", "");
+        String availableText = Theme.peso(available);
+        if (!normalized.matches("\\d+(\\.\\d{1,2})?") || new BigDecimal(normalized).signum() <= 0) {
+            preview.setText("<html>Available funds: <b>" + availableText
+                    + "</b><br>Enter an amount to preview remaining funds.</html>");
+            return;
+        }
+        BigDecimal remaining = available.subtract(new BigDecimal(normalized));
+        if (remaining.signum() < 0) {
+            preview.setText("<html>Available funds: <b>" + availableText
+                    + "</b><br>Insufficient funds. Short by <b>" + Theme.peso(remaining.abs()) + "</b>.</html>");
+        } else {
+            preview.setText("<html>Available funds: <b>" + availableText
+                    + "</b><br>Your remaining funds will be <b>" + Theme.peso(remaining) + "</b> after.</html>");
+        }
     }
 
     // ---------------- Loans ----------------

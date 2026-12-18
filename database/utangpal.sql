@@ -28,6 +28,30 @@ CREATE TABLE fund_sources (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Event expenses use the pooled available balance; allocations show how each source was debited.
+CREATE TABLE fund_expenses (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  fund_id INT NULL,
+  event_name VARCHAR(150) NOT NULL,
+  description VARCHAR(255),
+  amount DECIMAL(12,2) NOT NULL,
+  expense_date DATE NOT NULL,
+  recorded_by VARCHAR(50),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_fund_expenses_fund_date (fund_id, expense_date),
+  CONSTRAINT fk_fund_expenses_legacy_source FOREIGN KEY (fund_id) REFERENCES fund_sources(id)
+);
+
+CREATE TABLE fund_expense_allocations (
+  expense_id INT NOT NULL,
+  fund_id INT NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  PRIMARY KEY (expense_id, fund_id),
+  INDEX idx_fund_expense_allocations_fund (fund_id),
+  FOREIGN KEY (expense_id) REFERENCES fund_expenses(id) ON DELETE CASCADE,
+  FOREIGN KEY (fund_id) REFERENCES fund_sources(id)
+);
+
 CREATE TABLE loans (
   id INT AUTO_INCREMENT PRIMARY KEY,
   borrower_id INT NOT NULL,

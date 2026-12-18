@@ -14,7 +14,6 @@ import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
-import java.awt.geom.RoundRectangle2D;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
@@ -167,10 +166,11 @@ public class Dashboard extends JPanel {
     }
 
     public void refresh() {
-        Object[] s = Dao.stats();   // total fund, lent, collected, outstanding, overdue
+        Object[] s = Dao.stats();   // total fund, lent, collected, outstanding, overdue, event expenses
         double fund = ((Number) s[0]).doubleValue(), lent = ((Number) s[1]).doubleValue(), coll = ((Number) s[2]).doubleValue();
+        double eventExpenses = ((Number) s[5]).doubleValue();
         v[0].setText(Theme.peso(fund));
-        v[1].setText(Theme.peso(fund - lent + coll));
+        v[1].setText(Theme.peso(fund - lent + coll - eventExpenses));
         v[2].setText(Theme.peso(s[3]));
         v[3].setText(Theme.peso(s[4]));
         v[4].setText(Theme.peso(coll));
