@@ -31,9 +31,9 @@ import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.border.EmptyBorder;
 
 public class MainFrame extends JFrame {
     final CardLayout cards = new CardLayout();
@@ -43,6 +43,7 @@ public class MainFrame extends JFrame {
     final JLabel availableFundsTotal = new JLabel();
     final JLabel eventExpensesTotal = new JLabel();
     Dashboard dash;
+    final List<javax.swing.Timer> timers = new java.util.ArrayList<>();
     DataPage borrowers, funds, loans, payments, interest, notifs, eventExpenses;
 
     public MainFrame(String who) {
@@ -200,6 +201,18 @@ public class MainFrame extends JFrame {
         pw.addActionListener(e -> changePassword());
         side.add(Box.createVerticalStrut(8));
         side.add(pw);
+        JButton recovery = Theme.sideBtn("Recovery Settings", false);
+        recovery.setAlignmentX(0f);
+        recovery.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        recovery.addActionListener(e -> configureRecovery());
+        side.add(Box.createVerticalStrut(8));
+        side.add(recovery);
+        JButton out = Theme.sideBtn("Log Out", false);
+        out.setAlignmentX(0f);
+        out.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        out.addActionListener(e -> logout());
+        side.add(Box.createVerticalStrut(8));
+        side.add(out);
 
         add(side, BorderLayout.WEST);
         add(content, BorderLayout.CENTER);
@@ -207,9 +220,14 @@ public class MainFrame extends JFrame {
         // ---- Timer events: monthly interest + due-date reminders ----
         javax.swing.Timer first = new javax.swing.Timer(5000, e -> runAutoTasks(false));
         first.setRepeats(false);
+        javax.swing.Timer hourly = new javax.swing.Timer(60 * 60 * 1000, e -> runAutoTasks(false));   // every hour
+        javax.swing.Timer fresh = new javax.swing.Timer(30 * 1000, e -> refreshAll());                // keep LAN officers' screens fresh
         first.start();
-        new javax.swing.Timer(60 * 60 * 1000, e -> runAutoTasks(false)).start();   // every hour
-        new javax.swing.Timer(30 * 1000, e -> refreshAll()).start();               // keep LAN officers' screens fresh
+        hourly.start();
+        fresh.start();
+        timers.add(first);
+        timers.add(hourly);
+        timers.add(fresh);
         SwingUtilities.invokeLater(this::dueAlert);   // popup inig login kung naay due/overdue
     }
 
@@ -311,21 +329,52 @@ public class MainFrame extends JFrame {
         for (Object[] r : Dao.borrowers()) if (((Number) r[0]).intValue() == id) { borrowerForm(id, r); return; }
     }
 
-    /** id < 0 = bag-ong borrower. row = id, student no, name, yr & section, email */
-    void borrowerForm(int id, Object[] row) {
-        JTextField no = field(row[1]), name = field(row[2]), ys = field(row[3]), em = field(row[4]);
-        while (form(id < 0 ? "Add Borrower" : "Edit Borrower", new String[]{"Student ID", "Full name", "Yr & Section", "Gmail"}, no, name, ys, em)) {
-            try {
-                if (name.getText().isBlank()) throw new Exception("Name is required.");
-                if (!em.getText().isBlank() && !em.getText().trim().matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+"))
-                    throw new Exception("Invalid email format.");
-                if (id < 0) Dao.addBorrower(no.getText().trim(), name.getText().trim(), ys.getText().trim(), em.getText().trim());
-                else Dao.updateBorrower(id, no.getText().trim(), name.getText().trim(), ys.getText().trim(), em.getText().trim());
-                refreshAll();
-                return;
-            } catch (Exception e) { err(e); }
-        }
+    /** id < 0 = bag-ong borrower. row = id, student no, name ("Last, First M."), yr & section ("3B"), email */
+void borrowerForm(int id, Object[] row) {
+    JTextField no = field(row[1]), last = new JTextField(), first = new JTextField(), mi = new JTextField(), em = field(row[4]);
+    JComboBox<String> yr = new JComboBox<>(new String[]{"1", "2", "3", "4"});
+    JComboBox<String> sec = new JComboBox<>(new String[]{"A", "B", "C", "D"});
+
+    // split the saved name "Last, First M." back into the fields (for Edit)
+    String full = row[2] == null ? "" : row[2].toString().trim();
+    if (!full.isEmpty()) {
+        int comma = full.indexOf(',');
+        if (comma >= 0) {
+            last.setText(full.substring(0, comma).trim());
+            String rest = full.substring(comma + 1).trim();
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("^(.*?)\\s+([A-Za-z])\\.$").matcher(rest);
+            if (mt.matches()) { first.setText(mt.group(1).trim()); mi.setText(mt.group(2).toUpperCase()); }
+            else first.setText(rest);
+        } else first.setText(full);   // old record saved before this change
     }
+    // split "3B" into year + section
+    String ys = row[3] == null ? "" : row[3].toString().trim().toUpperCase();
+    if (ys.length() >= 2) {
+        yr.setSelectedItem(String.valueOf(ys.charAt(0)));
+        sec.setSelectedItem(String.valueOf(ys.charAt(ys.length() - 1)));
+    }
+
+    String[] labels = {"Student ID", "Last name", "First name", "Middle initial", "Year", "Section", "Gmail"};
+    while (form(id < 0 ? "Add Borrower" : "Edit Borrower", labels, no, last, first, mi, yr, sec, em)) {
+        try {
+            if (last.getText().isBlank()) throw new Exception("Last name is required.");
+            if (first.getText().isBlank()) throw new Exception("First name is required.");
+            String m = mi.getText().trim();
+            if (!m.isEmpty() && !m.matches("[A-Za-z]\\.?")) throw new Exception("Middle initial must be a single letter.");
+            if (!em.getText().isBlank() && !em.getText().trim().matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+"))
+                throw new Exception("Invalid email format.");
+
+            String name = last.getText().trim() + ", " + first.getText().trim()
+                    + (m.isEmpty() ? "" : " " + m.substring(0, 1).toUpperCase() + ".");
+            String ysec = yr.getSelectedItem() + "" + sec.getSelectedItem();
+
+            if (id < 0) Dao.addBorrower(no.getText().trim(), name, ysec, em.getText().trim());
+            else Dao.updateBorrower(id, no.getText().trim(), name, ysec, em.getText().trim());
+            refreshAll();
+            return;
+        } catch (Exception e) { err(e); }
+    }
+}
     static JTextField field(Object v) { return new JTextField(v == null ? "" : v.toString()); }
 
     void deleteBorrower() {
@@ -341,6 +390,13 @@ public class MainFrame extends JFrame {
         } catch (RuntimeException e) { err(e); }
     }
 
+    void logout() {
+        if (JOptionPane.showConfirmDialog(this, "Log out of PautangPal?", "Log Out", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        for (javax.swing.Timer t : timers) t.stop();
+        dispose();
+        new LoginFrame().setVisible(true);
+    }
+
     void changePassword() {
         JPasswordField old = new JPasswordField(), a = new JPasswordField(), b = new JPasswordField();
         if (!form("Change Password", new String[]{"Current password", "New password", "Confirm new password"}, old, a, b)) return;
@@ -351,6 +407,26 @@ public class MainFrame extends JFrame {
             if (!Dao.changePassword(who, new String(old.getPassword()), np)) throw new Exception("The current password is incorrect.");
             msg("Password changed successfully.");
         } catch (Exception e) { err(e); }
+    }
+
+    void configureRecovery() {
+        try {
+            List<String> questions = Dao.recoveryQuestions(who);
+            JTextField email = field(Dao.userEmail(who));
+            JTextField q1 = field(questions.size() == 3 ? questions.get(0) : "");
+            JTextField q2 = field(questions.size() == 3 ? questions.get(1) : "");
+            JTextField q3 = field(questions.size() == 3 ? questions.get(2) : "");
+            JPasswordField current = new JPasswordField();
+            JPasswordField a1 = new JPasswordField(), a2 = new JPasswordField(), a3 = new JPasswordField();
+            if (!form("Recovery Settings",
+                    new String[]{"Current password", "Recovery email (optional)", "Question 1", "Answer 1",
+                        "Question 2", "Answer 2", "Question 3", "Answer 3"},
+                    current, email, q1, a1, q2, a2, q3, a3)) return;
+            Dao.saveRecoverySettings(who, new String(current.getPassword()), email.getText().trim(),
+                    new String[]{q1.getText(), q2.getText(), q3.getText()},
+                    new String[]{new String(a1.getPassword()), new String(a2.getPassword()), new String(a3.getPassword())});
+            msg("Recovery settings saved. Questions need no email or internet, but recovery still requires access to the MySQL server.");
+        } catch (RuntimeException e) { err(e); }
     }
 
     /** Positive amount lang; pwede naay comma (1,500.00) */
@@ -441,17 +517,32 @@ public class MainFrame extends JFrame {
         List<Object[]> bs = Dao.borrowers(), fs = Dao.funds();
         if (bs.isEmpty()) { msg("Please add a borrower first."); return; }
         if (fs.isEmpty()) { msg("Please add a fund source first (JPCS Funds Sources page)."); return; }
-        JComboBox<String> cb = new JComboBox<>(), cf = new JComboBox<>();
-        for (Object[] b : bs) cb.addItem(b[0] + " - " + b[2]);
-        for (Object[] f : fs) cf.addItem(f[0] + " - " + f[1] + " (Available " + Theme.php(f[6]) + ")");
+        
+        // name -> borrower id. The student no. is shown only if two borrowers have the same name.
+        java.util.Map<String, Integer> same = new java.util.HashMap<>();
+        for (Object[] b : bs) same.merge(String.valueOf(b[2]).toLowerCase(), 1, Integer::sum);
+        java.util.Map<String, Integer> byName = new java.util.LinkedHashMap<>();
+        for (Object[] b : bs) {
+            String n = String.valueOf(b[2]);
+            if (same.get(n.toLowerCase()) > 1)
+                n += " (" + (b[1] == null || b[1].toString().isBlank() ? "#" + b[0] : b[1]) + ")";
+            byName.put(n, ((Number) b[0]).intValue());
+        }
+        SuggestField cb = new SuggestField(new java.util.ArrayList<>(byName.keySet()));
+        int sb = borrowers.selectedId();   // pre-fill with the borrower selected in the table
+        for (java.util.Map.Entry<String, Integer> en : byName.entrySet()) if (en.getValue() == sb) cb.setText(en.getKey());
+    
+        JComboBox<String> cf = new JComboBox<>();
+        for (Object[] f : fs) cf.addItem(f[1] + " (Available " + Theme.php(f[6]) + ")");
         JTextField amt = new JTextField(), due = new JTextField(LocalDate.now().plusDays(30).toString()), why = new JTextField();
-        int sb = borrowers.selectedId();
-        for (int i = 0; i < cb.getItemCount(); i++) if (cb.getItemAt(i).startsWith(sb + " - ")) cb.setSelectedIndex(i);
         if (!form("New Loan (5% monthly interest)", new String[]{"Borrower", "Fund Source", "Amount (PHP)", "Due date (yyyy-mm-dd)", "Purpose"},
                 cb, cf, amt, due, why)) return;
         try {
-            int bid = Integer.parseInt(((String) cb.getSelectedItem()).split(" - ")[0]);
-            int fid = Integer.parseInt(((String) cf.getSelectedItem()).split(" - ")[0]);
+            Integer bid = null;
+            for (java.util.Map.Entry<String, Integer> en : byName.entrySet())
+                if (en.getKey().equalsIgnoreCase(cb.getText().trim())) { bid = en.getValue(); break; }
+            if (bid == null) throw new Exception("Please pick a borrower from the suggestions.");
+            int fid = ((Number) fs.get(cf.getSelectedIndex())[0]).intValue();
             double a = amount(amt.getText());
             LocalDate dueDate;
             try { dueDate = LocalDate.parse(due.getText().trim()); }

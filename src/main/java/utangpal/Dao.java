@@ -1,12 +1,32 @@
 package utangpal;
 
 import java.math.BigDecimal;
-import java.sql.*;
-import java.util.*;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.text.Normalizer;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 public class Dao {
     /** Fixed monthly interest rate (%) for every loan. */
     public static final double MONTHLY_RATE = 5.0;
+    private static final SecureRandom RECOVERY_RANDOM = new SecureRandom();
+    private static final int RECOVERY_HASH_ITERATIONS = 120_000;
 
     public static List<Object[]> rows(String sql, Object... a) {
         try (Connection c = Db.get(); PreparedStatement ps = c.prepareStatement(sql)) {
@@ -45,6 +65,267 @@ public class Dao {
     /** Returns false if the old password is wrong. */
     public static boolean changePassword(String u, String oldPass, String newPass) {
         return exec("UPDATE users SET password_hash=? WHERE username=? AND password_hash=?", hash(newPass), u, hash(oldPass)) == 1;
+    }
+
+    /** Email on file for a username ("" if none or unknown user). */
+    public static String userEmail(String username) {
+        List<Object[]> r = rows("SELECT email FROM users WHERE username=?", username);
+        return r.isEmpty() || r.get(0)[0] == null ? "" : r.get(0)[0].toString().trim();
+    }
+    /** Sets a new password without the old one (only used after the emailed code was verified). */
+    public static boolean resetPassword(String username, String newPass) {
+        try (Connection c = Db.get()) {
+            c.setAutoCommit(false);
+            try {
+                int userId;
+                try (PreparedStatement ps = c.prepareStatement("SELECT id FROM users WHERE username=? FOR UPDATE")) {
+                    ps.setString(1, username);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            c.commit();
+                            return false;
+                        }
+                        userId = rs.getInt(1);
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("UPDATE users SET password_hash=? WHERE id=?")) {
+                    ps.setString(1, hash(newPass));
+                    ps.setInt(2, userId);
+                    ps.executeUpdate();
+                }
+                clearRecoveryLock(c, userId);
+                c.commit();
+                return true;
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            } catch (RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    private static void clearRecoveryLock(Connection c, int userId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE user_recovery_questions SET failed_attempts=0,locked_until=NULL WHERE user_id=?")) {
+            ps.setInt(1, userId);
+            ps.executeUpdate();
+        }
+    }
+
+    public static List<String> recoveryQuestions(String username) {
+        List<Object[]> rows = rows("SELECT r.question1,r.question2,r.question3 FROM users u " +
+                "JOIN user_recovery_questions r ON r.user_id=u.id WHERE u.username=?", username);
+        if (rows.isEmpty()) return List.of();
+        return Arrays.asList(rows.get(0)[0].toString(), rows.get(0)[1].toString(), rows.get(0)[2].toString());
+    }
+
+    public static void saveRecoverySettings(String username, String currentPassword, String email,
+            String[] questions, String[] answers) {
+        validateRecoverySettings(email, questions, answers);
+        byte[][] salts = new byte[3][];
+        byte[][] answerHashes = new byte[3][];
+        for (int i = 0; i < 3; i++) {
+            salts[i] = new byte[16];
+            RECOVERY_RANDOM.nextBytes(salts[i]);
+            answerHashes[i] = recoveryAnswerHash(answers[i], salts[i]);
+        }
+
+        try (Connection c = Db.get()) {
+            c.setAutoCommit(false);
+            try {
+                int userId;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT id FROM users WHERE username=? AND password_hash=? FOR UPDATE")) {
+                    ps.setString(1, username);
+                    ps.setString(2, hash(currentPassword));
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) throw new IllegalArgumentException("The current password is incorrect.");
+                        userId = rs.getInt(1);
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("UPDATE users SET email=? WHERE id=?")) {
+                    if (email == null || email.isBlank()) ps.setNull(1, java.sql.Types.VARCHAR);
+                    else ps.setString(1, email.trim());
+                    ps.setInt(2, userId);
+                    ps.executeUpdate();
+                }
+                boolean configured;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT user_id FROM user_recovery_questions WHERE user_id=? FOR UPDATE")) {
+                    ps.setInt(1, userId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        configured = rs.next();
+                    }
+                }
+                if (configured) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE user_recovery_questions SET question1=?,question2=?,question3=?," +
+                            "answer1_salt=?,answer1_hash=?,answer2_salt=?,answer2_hash=?,answer3_salt=?,answer3_hash=?," +
+                            "failed_attempts=0,locked_until=NULL WHERE user_id=?")) {
+                        bindRecoveryValues(ps, questions, salts, answerHashes, userId, false);
+                        ps.executeUpdate();
+                    }
+                } else {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "INSERT INTO user_recovery_questions(user_id,question1,question2,question3," +
+                            "answer1_salt,answer1_hash,answer2_salt,answer2_hash,answer3_salt,answer3_hash) " +
+                            "VALUES(?,?,?,?,?,?,?,?,?,?)")) {
+                        bindRecoveryValues(ps, questions, salts, answerHashes, userId, true);
+                        ps.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            } catch (RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    private static void bindRecoveryValues(PreparedStatement ps, String[] questions, byte[][] salts,
+            byte[][] hashes, int userId, boolean includeUserId) throws SQLException {
+        int i = 1;
+        if (includeUserId) ps.setInt(i++, userId);
+        for (String question : questions) ps.setString(i++, question.trim());
+        for (int answer = 0; answer < 3; answer++) {
+            ps.setBytes(i++, salts[answer]);
+            ps.setBytes(i++, hashes[answer]);
+        }
+        if (!includeUserId) ps.setInt(i, userId);
+    }
+
+    private static void validateRecoverySettings(String email, String[] questions, String[] answers) {
+        if (questions == null || answers == null || questions.length != 3 || answers.length != 3) {
+            throw new IllegalArgumentException("Enter all three recovery questions and answers.");
+        }
+        if (email != null && !email.isBlank()
+                && !email.trim().matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
+            throw new IllegalArgumentException("Enter a valid recovery email address or leave it blank.");
+        }
+        if (email != null && email.trim().length() > 120) {
+            throw new IllegalArgumentException("Recovery email must be 120 characters or fewer.");
+        }
+        String[] normalizedQuestions = new String[3];
+        for (int i = 0; i < 3; i++) {
+            if (questions[i] == null || questions[i].isBlank() || questions[i].trim().length() > 200) {
+                throw new IllegalArgumentException("Each recovery question must be 1-200 characters.");
+            }
+            if (answers[i] == null || normalizeRecoveryAnswer(answers[i]).isEmpty()) {
+                throw new IllegalArgumentException("All three recovery answers are required.");
+            }
+            normalizedQuestions[i] = questions[i].trim().toLowerCase(Locale.ROOT);
+        }
+        if (normalizedQuestions[0].equals(normalizedQuestions[1])
+                || normalizedQuestions[0].equals(normalizedQuestions[2])
+                || normalizedQuestions[1].equals(normalizedQuestions[2])) {
+            throw new IllegalArgumentException("Use three different recovery questions.");
+        }
+    }
+
+    private static String normalizeRecoveryAnswer(String answer) {
+        return Normalizer.normalize(answer, Normalizer.Form.NFKC).trim().replaceAll("\\s+", " ")
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private static byte[] recoveryAnswerHash(String answer, byte[] salt) {
+        char[] chars = normalizeRecoveryAnswer(answer).toCharArray();
+        PBEKeySpec spec = new PBEKeySpec(chars, salt, RECOVERY_HASH_ITERATIONS, 256);
+        Arrays.fill(chars, '\0');
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Could not verify recovery answers.", e);
+        } finally {
+            spec.clearPassword();
+        }
+    }
+
+    /** Returns true only when all three answers match and the password reset succeeds. */
+    public static boolean resetPasswordWithRecovery(String username, String[] answers, String newPass) {
+        if (answers == null || answers.length != 3) throw new IllegalArgumentException("Answer all three questions.");
+        if (newPass == null || newPass.length() < 8) throw new IllegalArgumentException("Password must be at least 8 characters.");
+        for (String answer : answers) {
+            if (answer == null || normalizeRecoveryAnswer(answer).isEmpty()) {
+                throw new IllegalArgumentException("Enter an answer for all three questions.");
+            }
+        }
+        try (Connection c = Db.get()) {
+            c.setAutoCommit(false);
+            try {
+                int userId, failedAttempts;
+                byte[][] salts = new byte[3][];
+                byte[][] storedHashes = new byte[3][];
+                Timestamp lockedUntil;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT u.id,r.answer1_salt,r.answer1_hash,r.answer2_salt,r.answer2_hash," +
+                        "r.answer3_salt,r.answer3_hash,r.failed_attempts,r.locked_until " +
+                        "FROM users u JOIN user_recovery_questions r ON r.user_id=u.id " +
+                        "WHERE u.username=? FOR UPDATE")) {
+                    ps.setString(1, username);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            c.commit();
+                            return false;
+                        }
+                        userId = rs.getInt(1);
+                        salts[0] = rs.getBytes(2);
+                        storedHashes[0] = rs.getBytes(3);
+                        salts[1] = rs.getBytes(4);
+                        storedHashes[1] = rs.getBytes(5);
+                        salts[2] = rs.getBytes(6);
+                        storedHashes[2] = rs.getBytes(7);
+                        failedAttempts = rs.getInt(8);
+                        lockedUntil = rs.getTimestamp(9);
+                    }
+                }
+                LocalDateTime now = LocalDateTime.now();
+                if (lockedUntil != null && lockedUntil.toLocalDateTime().isAfter(now)) {
+                    throw new IllegalStateException("Recovery is temporarily locked until " + lockedUntil.toLocalDateTime() + ".");
+                }
+                if (lockedUntil != null) failedAttempts = 0;
+                boolean valid = MessageDigest.isEqual(recoveryAnswerHash(answers[0], salts[0]), storedHashes[0])
+                        & MessageDigest.isEqual(recoveryAnswerHash(answers[1], salts[1]), storedHashes[1])
+                        & MessageDigest.isEqual(recoveryAnswerHash(answers[2], salts[2]), storedHashes[2]);
+                if (!valid) {
+                    int nextAttempts = failedAttempts + 1;
+                    Timestamp nextLock = nextAttempts >= 5 ? Timestamp.valueOf(now.plusMinutes(15)) : null;
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE user_recovery_questions SET failed_attempts=?,locked_until=? WHERE user_id=?")) {
+                        ps.setInt(1, nextAttempts);
+                        ps.setTimestamp(2, nextLock);
+                        ps.setInt(3, userId);
+                        ps.executeUpdate();
+                    }
+                    c.commit();
+                    return false;
+                }
+                try (PreparedStatement ps = c.prepareStatement("UPDATE users SET password_hash=? WHERE id=?")) {
+                    ps.setString(1, hash(newPass));
+                    ps.setInt(2, userId);
+                    ps.executeUpdate();
+                }
+                clearRecoveryLock(c, userId);
+                c.commit();
+                return true;
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            } catch (RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
     }
 
     // ---- borrowers ----

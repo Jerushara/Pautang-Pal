@@ -9,6 +9,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
 - Balance = principal + interest - payments (automatic, instant)
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log
+- Forgot-password recovery: emailed reset code or three configured recovery questions (offline, but still requires access to the MySQL database)
 - LAN: daghang officer PC, usa ka MySQL
 
 ## Interest rule (gi-assume nako)
@@ -18,7 +19,7 @@ Matag bulan gikan sa petsa sa utang, ang interest = ang **karon nga unpaid balan
 **Server PC** (naay XAMPP): 
 1. Alamin ang IP: Command Prompt -> `ipconfig` -> IPv4 Address (pananglitan 192.168.1.10).
 2. For a new installation, phpMyAdmin -> SQL tab, run `database/utangpal.sql`.
-   For an existing installation, run `database/add_fund_expenses.sql` instead. It safely enables pooled event expenses and carries forward existing expense allocations without dropping records.
+   For an existing installation, run `database/add_fund_expenses.sql` to enable pooled event expenses. Also run `database/add_password_recovery.sql` to safely add the recovery email and question storage without dropping records.
 3. phpMyAdmin -> SQL tab, run:
    `CREATE USER 'officer'@'%' IDENTIFIED BY 'imong_password'; GRANT ALL ON utangpal.* TO 'officer'@'%'; FLUSH PRIVILEGES;`
 4. Windows Firewall -> Inbound Rule -> Port 3306 (TCP) -> Allow.
@@ -31,6 +32,8 @@ db.pass=imong_password
 engine.enabled=false
 ```
 Ang **server PC lang** ang `engine.enabled=true` (siya ra ang mo-apply sa interest ug mo-send ug reminders).
+
+Before password recovery can be used, each officer must sign in and open **Recovery Settings** to save three distinct questions and answers. A recovery email is optional for offline questions, but required for email reset codes. The offline option does not need internet; it still needs a working connection to the configured MySQL server.
 
 ## Limitations (sama sa doc)
 - Walay GCash API: officer ang mo-verify sa receipt.

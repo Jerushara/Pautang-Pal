@@ -4,6 +4,13 @@ import java.util.List;
 
 public class Reminder {
     private static final String SENT = "Gmail OK";
+    
+    /** "Reyes, Angela M." -> "Angela M. Reyes" (old names without a comma stay as they are) */
+static String nice(Object n) {
+    String s = String.valueOf(n);
+    int c = s.indexOf(',');
+    return c < 0 ? s : s.substring(c + 1).trim() + " " + s.substring(0, c).trim();
+}
 
     /** Reminder for every loan due within remind.days (or overdue). Once per day. */
     public static int runAll() {

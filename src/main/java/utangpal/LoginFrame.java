@@ -1,8 +1,32 @@
 package utangpal;
 
-import javax.swing.*;
+
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.GridBagLayout;
+import java.awt.GridLayout;
+import java.awt.RenderingHints;
+
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.Icon;
+import javax.swing.ImageIcon;
+import javax.swing.JButton;
+import javax.swing.JComponent;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JPasswordField;
+import javax.swing.JTextField;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
-import java.awt.*;
 
 public class LoginFrame extends JFrame {
     public LoginFrame() {
@@ -104,6 +128,22 @@ public class LoginFrame extends JFrame {
             right.add(c);
             right.add(Box.createVerticalStrut(14));
         }
+
+        
+        JButton forgot = new JButton("Forgot password?");
+        forgot.putClientProperty("JButton.buttonType", "borderless");
+        forgot.setForeground(Theme.INDIGO);
+        forgot.setFont(Theme.sans(Font.BOLD, 13f));
+        forgot.setMargin(new java.awt.Insets(2, 0, 2, 0));
+        forgot.setFocusPainted(false);
+        forgot.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        forgot.setAlignmentX(0f);
+        forgot.addActionListener(e -> forgotPassword(user.getText().trim()));
+        right.add(forgot);
+        
+
+        
+
         right.add(Box.createVerticalGlue());
         JPanel footBox = new JPanel(new BorderLayout());
         footBox.setOpaque(false);
@@ -129,5 +169,132 @@ public class LoginFrame extends JFrame {
                         "Error", JOptionPane.ERROR_MESSAGE);
             }
         });
+        
+    }
+    void forgotPassword(String prefill) {
+        Object[] methods = {"Email reset code", "Offline recovery questions", "Cancel"};
+        int method = JOptionPane.showOptionDialog(this,
+                "Choose how to verify your account. Recovery questions need no internet, but still require a connection to the MySQL server.",
+                "Forgot password", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE,
+                null, methods, methods[0]);
+        if (method == 0) requestEmailReset(prefill);
+        else if (method == 1) recoverWithQuestions(prefill);
+    }
+
+    /** Emails a code in the background so the login window remains responsive. */
+    void requestEmailReset(String prefill) {
+        JTextField u = new JTextField(prefill);
+        JPanel p = new JPanel(new BorderLayout(0, 10));
+        p.add(new JLabel("<html>Enter your username and we'll email a 6-digit<br>code to the address on file.</html>"), BorderLayout.NORTH);
+        p.add(u, BorderLayout.CENTER);
+        p.setPreferredSize(new Dimension(360, 90));
+        if (JOptionPane.showConfirmDialog(this, p, "Forgot password", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
+        final String name = u.getText().trim();
+        if (name.isEmpty()) { JOptionPane.showMessageDialog(this, "Please enter your username.", "Forgot password", JOptionPane.WARNING_MESSAGE); return; }
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        new Thread(() -> {
+            String err = null;
+            try { PasswordReset.start(name); } catch (Exception ex) { err = ex.getMessage(); }
+            final String fe = err;
+            SwingUtilities.invokeLater(() -> {
+                setCursor(Cursor.getDefaultCursor());
+                if (fe != null) JOptionPane.showMessageDialog(this, fe, "Forgot password", JOptionPane.WARNING_MESSAGE);
+                else enterCode(name);
+            });
+        }).start();
+    }
+
+    void recoverWithQuestions(String prefill) {
+        String entered = JOptionPane.showInputDialog(this, "Username for offline recovery:", prefill);
+        if (entered == null) return;
+        String username = entered.trim();
+        if (username.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Please enter your username.", "Offline recovery", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        java.util.List<String> questions;
+        try {
+            questions = Dao.recoveryQuestions(username);
+        } catch (RuntimeException e) {
+            JOptionPane.showMessageDialog(this, "Could not load recovery questions: " + e.getMessage(),
+                    "Offline recovery", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        if (questions.size() != 3) {
+            JOptionPane.showMessageDialog(this,
+                    "No recovery questions are configured for this account. If you can sign in, set them in Recovery Settings.",
+                    "Offline recovery", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        JPasswordField[] answers = {new JPasswordField(), new JPasswordField(), new JPasswordField()};
+        JPasswordField newPassword = new JPasswordField(), confirmPassword = new JPasswordField();
+        JPanel grid = new JPanel(new GridLayout(5, 2, 10, 10));
+        for (int i = 0; i < 3; i++) {
+            grid.add(new JLabel("<html><body style='width:230px'>" + escapeHtml(questions.get(i)) + "</body></html>"));
+            grid.add(answers[i]);
+        }
+        grid.add(new JLabel("New password"));
+        grid.add(newPassword);
+        grid.add(new JLabel("Confirm new password"));
+        grid.add(confirmPassword);
+        grid.setPreferredSize(new Dimension(520, 240));
+
+        while (JOptionPane.showConfirmDialog(this, grid, "Offline password recovery",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            try {
+                String np = new String(newPassword.getPassword());
+                if (np.length() < 8) throw new Exception("Password must be at least 8 characters.");
+                if (!np.equals(new String(confirmPassword.getPassword()))) throw new Exception("The new passwords do not match.");
+                String[] responses = new String[3];
+                for (int i = 0; i < 3; i++) responses[i] = new String(answers[i].getPassword());
+                if (!Dao.resetPasswordWithRecovery(username, responses, np)) {
+                    throw new Exception("The answers did not match. All three answers are required. Five failed attempts lock recovery for 15 minutes.");
+                }
+                JOptionPane.showMessageDialog(this, "Password changed. You can now log in.",
+                        "Offline recovery", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            } catch (IllegalStateException e) {
+                JOptionPane.showMessageDialog(this, e.getMessage(), "Offline recovery", JOptionPane.WARNING_MESSAGE);
+                return;
+            } catch (Exception e) {
+                JOptionPane.showMessageDialog(this, e.getMessage(), "Offline recovery", JOptionPane.WARNING_MESSAGE);
+            }
+        }
+    }
+
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+/** Step 2: code + new password. */
+    void enterCode(String name) {
+        JTextField code = new JTextField();
+        JPasswordField a = new JPasswordField(), b = new JPasswordField();
+        JPanel grid = new JPanel(new GridLayout(3, 2, 10, 10));
+        grid.add(new JLabel("6-digit code"));
+        grid.add(code);
+        grid.add(new JLabel("New password"));
+        grid.add(a);
+        grid.add(new JLabel("Confirm new password"));
+        grid.add(b);
+        JPanel p = new JPanel(new BorderLayout(0, 12));
+        p.add(new JLabel("<html>A code was sent to " + PasswordReset.sentTo() + ".<br>It expires in 10 minutes.</html>"), BorderLayout.NORTH);
+        p.add(grid, BorderLayout.CENTER);
+        p.setPreferredSize(new Dimension(420, 170));
+        while (JOptionPane.showConfirmDialog(this, p, "Reset password", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            try {
+                String np = new String(a.getPassword());
+                if (np.length() < 8) throw new Exception("Password must be at least 8 characters.");
+                if (!np.equals(new String(b.getPassword()))) throw new Exception("The new passwords do not match.");
+                PasswordReset.reset(name, code.getText(), np);
+                JOptionPane.showMessageDialog(this, "Password changed. You can now log in.", "Reset password", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(this, ex.getMessage(), "Reset password", JOptionPane.WARNING_MESSAGE);
+                if (!PasswordReset.pending()) return;   // code expired / too many tries: start over
+            }
+        }
     }
 }

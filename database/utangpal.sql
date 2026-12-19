@@ -7,7 +7,25 @@ CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   username VARCHAR(50) UNIQUE NOT NULL,
   password_hash CHAR(64) NOT NULL,
-  full_name VARCHAR(100) NOT NULL
+  full_name VARCHAR(100) NOT NULL,
+  email VARCHAR(120)
+);
+
+CREATE TABLE user_recovery_questions (
+  user_id INT PRIMARY KEY,
+  question1 VARCHAR(200) NOT NULL,
+  question2 VARCHAR(200) NOT NULL,
+  question3 VARCHAR(200) NOT NULL,
+  answer1_salt BINARY(16) NOT NULL,
+  answer1_hash BINARY(32) NOT NULL,
+  answer2_salt BINARY(16) NOT NULL,
+  answer2_hash BINARY(32) NOT NULL,
+  answer3_salt BINARY(16) NOT NULL,
+  answer3_hash BINARY(32) NOT NULL,
+  failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  locked_until DATETIME NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE borrowers (
