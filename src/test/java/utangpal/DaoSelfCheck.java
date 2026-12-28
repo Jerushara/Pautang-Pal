@@ -56,6 +56,7 @@ public class DaoSelfCheck {
         for (int i = 0; i < types.length; i++)
             check(types[i].equals(log.get(i)[2]) && ((Number) log.get(i)[3]).doubleValue() == amounts[i], "transaction log: " + types[i]);
         corrections(first, third, fund, due);
+        approvals(first, fund, due, tag);
         check(!Dao.login("admin", "wrong") && audit(0).contains("Wrong password"), "failed login is audited");
         check(!Dao.login("hunter2-" + tag, "x") && audit(0).contains("(unknown account)") && !audit(0).contains("hunter2"), "unknown username is not stored");
         System.out.println("All checks passed.");
@@ -116,6 +117,79 @@ public class DaoSelfCheck {
         check(available(fund) == free - 1 && audit(0).contains("CORRECT FUND AMOUNT"), "fund amount goes down");
         refused(() -> Dao.correctFund(fund, 1, "x"), "fund below what is already lent");
         Dao.correctFund(fund, total, "back");
+    }
+    /** Staff and treasurer entries wait for the admin. */
+    static void approvals(int first, int fund, String due, String tag) {
+        byte[] photo = {1, 2, 3};
+        String staff = "vp" + tag;
+        Dao.addStaff(staff, "Vice President", "password1");
+        refused(() -> Dao.addStaff(staff, "Copy", "password1"), "double username");
+        double free = available(fund);
+        int loansBefore = Dao.loans().size();
+
+        check(Dao.login(staff, "password1") && !Dao.admin && !Dao.treasurer, "staff logs in");
+        refused(() -> Dao.addLoan(first, fund, 500, due, ""), "staff releasing a loan directly");
+        refused(() -> Dao.submitLoan(first, fund, 500, due, "", null), "request without a receipt");
+        Dao.submitLoan(first, fund, 500, due, "Books", photo);
+        int request = id(Dao.requests().get(0));
+        check(audit(0).contains("SUBMIT LOAN") && audit(0).contains("Request #" + request) && audit(0).contains(staff), "submission is audited");
+        check(Dao.loans().size() == loansBefore && available(fund) == free, "a waiting loan does not count");
+        refused(() -> Dao.submitLoan(first, fund, free - 499, due, "", photo), "waiting loans above the available fund");
+        refused(() -> Dao.approveRequest(request), "staff approving");
+        check(java.util.Arrays.equals(Dao.receipt(request), photo), "receipt is kept");
+
+        check(Dao.login("treasurer", "treasurer123") && Dao.requests().stream().noneMatch(r -> id(r) == request), "staff see only their own requests");
+        refused(() -> Dao.receipt(request), "opening another person's receipt");
+        check(Dao.login("admin", "admin123"), "admin");
+        Dao.exec("UPDATE approval_requests SET submitted_at=NOW()-INTERVAL 3 DAY WHERE id=?", request);
+        Dao.approveRequest(request);
+        int loan = id(Dao.loans().get(0));
+        check(balance(loan) == 500 && available(fund) == free - 500, "an approved loan counts");
+        check(Dao.loan(loan)[5].toString().equals(Dao.rows("SELECT CURDATE()-INTERVAL 3 DAY").get(0)[0].toString()), "lent on the day it was submitted");
+        check(audit(0).contains("APPROVE REQUEST") && audit(0).contains("Status: Approved") && audit(1).contains("NEW LOAN") && audit(1).contains("Loan #" + loan), "approval is audited");
+        check(Dao.transactions().get(0)[2].equals("Loan released") && ((Number) Dao.transactions().get(0)[3]).doubleValue() == 500, "approved loan is in the transaction log");
+        refused(() -> Dao.approveRequest(request), "approving twice");
+
+        check(Dao.login("treasurer", "treasurer123"), "treasurer");
+        refused(() -> Dao.addPayment(loan, 1, "CASH", "", true, Dao.actor), "treasurer recording a payment directly");
+        Dao.submitPayment(loan, 300, "GCASH", "777", photo);
+        int paid = id(Dao.requests().get(0));
+        refused(() -> Dao.submitPayment(loan, 201, "CASH", "", photo), "waiting payments above the balance");
+        Dao.submitPayment(loan, 200, "CASH", "", photo);
+        int wrong = id(Dao.requests().get(0));
+        check(balance(loan) == 500, "a waiting payment does not count");
+        Dao.login("admin", "admin123");
+        Dao.approveRequest(paid);
+        check(balance(loan) == 200 && Dao.payments().get(0)[6].equals("treasurer") && Dao.payments().get(0)[5].equals("YES"), "an approved payment counts");
+        refused(() -> Dao.rejectRequest(wrong, " "), "rejecting without a reason");
+        Dao.rejectRequest(wrong, "blurred receipt");
+        check(balance(loan) == 200 && audit(0).contains("REJECT REQUEST") && audit(0).contains("blurred receipt"), "a rejected payment does not count");
+        refused(() -> Dao.approveRequest(wrong), "approving a rejected request");
+
+        Dao.login(staff, "password1");
+        Dao.submitPayment(loan, 200, "CASH", "", photo);
+        int orphan = id(Dao.requests().get(0));
+        Dao.login("admin", "admin123");
+        Dao.deletePayment(id(Dao.payments().get(0)), "x");
+        Dao.deleteLoan(loan, "x");
+        refused(() -> Dao.approveRequest(orphan), "payment for a deleted loan");
+        Dao.rejectRequest(orphan, "loan deleted");
+        check(available(fund) == free, "funds are back");
+        photoFits();
+    }
+    /** A large, noisy photo still fits MySQL's packet limit. */
+    static void photoFits() {
+        try {
+            java.awt.image.BufferedImage big = new java.awt.image.BufferedImage(3000, 2000, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.util.Random rnd = new java.util.Random(1);
+            for (int x = 0; x < 3000; x++) for (int y = 0; y < 2000; y++) big.setRGB(x, y, rnd.nextInt());
+            java.io.File f = java.io.File.createTempFile("receipt", ".png");
+            javax.imageio.ImageIO.write(big, "png", f);
+            check(Receipt.read(f).length <= Receipt.MAX_BYTES, "photo is shrunk");
+            java.nio.file.Files.writeString(f.toPath(), "not a photo");
+            try { Receipt.read(f); check(false, "text accepted as a photo"); } catch (java.io.IOException expected) { }
+            f.delete();
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
     static double balance(int loan) { return ((Number) Dao.loanInfo(loan).get(0)[2]).doubleValue(); }
     static double available(int fund) {

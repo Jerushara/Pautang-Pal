@@ -9,7 +9,7 @@ CREATE TABLE users (
   password_hash CHAR(64) NOT NULL,
   full_name VARCHAR(100) NOT NULL,
   email VARCHAR(120),
-  role ENUM('OFFICER','TREASURER') NOT NULL DEFAULT 'OFFICER',
+  role ENUM('OFFICER','TREASURER','STAFF') NOT NULL DEFAULT 'OFFICER',
   login_failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
   login_locked_until DATETIME NULL
 );
@@ -110,6 +110,32 @@ CREATE TABLE payments (
   recorded_by VARCHAR(50),
   paid_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE
+);
+
+-- Loans and payments entered by staff (treasurer included). They count only after an officer (admin) approves them.
+-- details keeps who and how much in words, so a request stays readable if its borrower, fund or loan is deleted.
+CREATE TABLE approval_requests (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  type ENUM('LOAN','PAYMENT') NOT NULL,
+  borrower_id INT NULL,
+  fund_id INT NULL,
+  loan_id INT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  due_date DATE NULL,
+  purpose VARCHAR(200),
+  method ENUM('CASH','GCASH') NULL,
+  reference VARCHAR(100),
+  details VARCHAR(500) NOT NULL,
+  receipt MEDIUMBLOB NOT NULL,
+  status ENUM('PENDING','APPROVED','REJECTED') NOT NULL DEFAULT 'PENDING',
+  submitted_by VARCHAR(50) NOT NULL,
+  submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  decided_by VARCHAR(50),
+  decided_at DATETIME NULL,
+  reason VARCHAR(255),
+  FOREIGN KEY (borrower_id) REFERENCES borrowers(id) ON DELETE SET NULL,
+  FOREIGN KEY (fund_id) REFERENCES fund_sources(id) ON DELETE SET NULL,
+  FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE SET NULL
 );
 
 CREATE TABLE notifications (

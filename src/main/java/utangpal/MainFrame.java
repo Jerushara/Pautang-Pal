@@ -17,10 +17,12 @@ import java.util.Locale;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.Icon;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -34,6 +36,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
 public class MainFrame extends JFrame {
     final CardLayout cards = new CardLayout();
@@ -45,7 +48,8 @@ public class MainFrame extends JFrame {
     Dashboard dash;
     private int viewed = -1;   // borrower whose loans were last logged as viewed
     final List<javax.swing.Timer> timers = new java.util.ArrayList<>();
-    DataPage borrowers, funds, loans, transactions, interest, notifs, eventExpenses, audit;
+    DataPage borrowers, funds, loans, transactions, interest, notifs, eventExpenses, audit, approvals;
+    NavButton approvalsNav;
 
     public MainFrame(String who) {
         super("PautangPal - JPCS-OCC Lending Ledger");
@@ -59,7 +63,8 @@ public class MainFrame extends JFrame {
         // ---- Borrowers ----
         JButton addB = Theme.btn("+ Add Borrower", Theme.INDIGO), delB = Theme.btn("Delete", Theme.RED),
                 editB = Theme.btn("Edit", Theme.AMBER);
-        borrowers = new DataPage("Borrowers", new String[]{"ID", "Student ID", "Name", "Yr & Section", "Email", "Added"}, Dao::borrowers, addB, editB, delB);
+        borrowers = new DataPage("Borrowers", new String[]{"ID", "Student ID", "Name", "Yr & Section", "Email", "Added"}, Dao::borrowers,
+                Dao.admin ? new JButton[]{addB, editB, delB} : new JButton[]{addB});
         addB.addActionListener(e -> addBorrower());
         editB.addActionListener(e -> editBorrower());
         delB.addActionListener(e -> deleteBorrower());
@@ -100,7 +105,8 @@ public class MainFrame extends JFrame {
                 notifL = Theme.btn("Notify", Theme.AMBER), allL = Theme.btn("Show All", Theme.NAVY),
                 copyL = Theme.btn("Copy Message", Theme.NAVY), editL = Theme.btn("Edit", Theme.AMBER), delL = Theme.btn("Delete", Theme.RED);
         loans = new DataPage("Loans", new String[]{"ID", "Date Lent", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Unverified", "Balance", "Due", "Next Interest", "Status"},
-                () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); }, newL, payL, editL, delL, notifL, copyL, allL);
+                () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); },
+                Dao.admin ? new JButton[]{newL, payL, editL, delL, notifL, copyL, allL} : new JButton[]{newL, payL, allL});
         borrowers.onSelect = () -> {
             loans.refresh();
             int b = borrowers.selectedId();
@@ -121,10 +127,17 @@ public class MainFrame extends JFrame {
         JButton verP = Theme.btn("Verify Payment", Theme.GREEN);
         verP.addActionListener(e -> verifyPayment());
         String[] logCols = {"ID", "Date & Time", "Type", "Amount", "Recorded by", "Details"};
-        // Officers record payments, so only they can verify one or take a wrong one back.
-        transactions = (Dao.treasurer ? new DataPage("All transactions", logCols, Dao::transactions)
-                : new DataPage("All transactions", logCols, Dao::transactions, verP, delP))
+        // Only the admin can verify a payment or take a wrong one back.
+        transactions = new DataPage("All transactions", logCols, Dao::transactions, Dao.admin ? new JButton[]{verP, delP} : new JButton[0])
                 .heading("Transaction Logs", "Loans released, payments, funds added, and event expenses.");
+        JButton review = Theme.btn(Dao.admin ? "Review" : "View Receipt", Theme.GREEN), addS = Theme.btn("+ Staff Login", Theme.INDIGO);
+        review.addActionListener(e -> reviewRequest());
+        addS.addActionListener(e -> addStaff());
+        approvals = new DataPage("Requests", new String[]{"ID", "Submitted", "Status", "Type", "Amount", "Submitted by", "Details", "Decided by", "Decided", "Reason"},
+                Dao::requests, Dao.admin ? new JButton[]{addS, review} : new JButton[]{review})
+                .heading(Dao.admin ? "Approvals" : "My Requests", Dao.admin
+                        ? "Loans and payments entered by staff. Check the receipt, then approve or reject."
+                        : "Loans and payments you submitted. They count once the admin approves them.");
         interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest", "Recorded"}, Dao::interestLog)
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
         notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
@@ -165,6 +178,7 @@ public class MainFrame extends JFrame {
         content.add(interest, "i");
         content.add(notifs, "n");
         content.add(audit, "a");
+        content.add(approvals, "r");
         updateFundSummary();
 
         // ---- Sidebar ----
@@ -210,13 +224,15 @@ public class MainFrame extends JFrame {
         side.add(ruleBox);
         side.add(Box.createVerticalStrut(24));
         nav(side, "Dashboard", "dash", NavButton.Kind.DASHBOARD);
-        // The treasurer handles the funds; officers handle borrowers and loans.
         if (Dao.treasurer) nav(side, "JPCS Funds Sources", "f", NavButton.Kind.FUNDS);
-        else nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
+        nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
+        nav(side, Dao.admin ? "Approvals" : "My Requests", "r", NavButton.Kind.CHECK);
+        approvalsNav = navButtons.get(navButtons.size() - 1);
+        countWaiting();
         nav(side, "Transaction Logs", "t", NavButton.Kind.PAYMENT);
         nav(side, "Interest Log", "i", NavButton.Kind.PERCENT);
-        if (!Dao.treasurer) nav(side, "Notifications", "n", NavButton.Kind.BELL);
-        nav(side, "Audit Log", "a", NavButton.Kind.LOG);
+        if (Dao.admin) nav(side, "Notifications", "n", NavButton.Kind.BELL);
+        if (Dao.admin || Dao.treasurer) nav(side, "Audit Log", "a", NavButton.Kind.LOG);
         navButtons.get(0).setActive(true);
         side.add(Box.createVerticalGlue());
         JButton pw = Theme.sideBtn("Change Password", false);
@@ -332,8 +348,17 @@ public class MainFrame extends JFrame {
             notifs.refresh();
             eventExpenses.refresh();
             audit.refresh();
+            approvals.refresh();
+            countWaiting();
         }
         catch (RuntimeException ignored) { }
+    }
+
+    /** Shows how many requests wait for the admin, such as "Approvals (2)". */
+    private void countWaiting() {
+        int n = 0;
+        for (int i = 0; i < approvals.m.getRowCount(); i++) if ("PENDING".equals(approvals.m.getValueAt(i, 2))) n++;
+        approvalsNav.setText((Dao.admin ? "Approvals" : "My Requests") + (n == 0 ? "" : " (" + n + ")"));
     }
 
     private JPanel fundMetric(String title, JLabel value, Color valueColor) {
@@ -658,9 +683,10 @@ void borrowerForm(int id, Object[] row) {
         }
         JTextField amt = field(row[2]), why = field(row[4]);
         DatePickerField due = new DatePickerField(id < 0 ? LocalDate.now().plusDays(30) : LocalDate.parse(row[3].toString()));
-        if (!form(id < 0 ? "New Loan (5% monthly interest)" : "Edit Loan", new String[]{"Borrower", "Fund Source", "Amount (PHP)", "Due date", "Purpose"},
-                cb, cf, amt, due, why)) return;
-        try {
+        ReceiptButton receipt = new ReceiptButton();
+        String[] labels = {"Borrower", "Fund Source", "Amount (PHP)", "Due date", "Purpose", "Receipt photo"};
+        while (form(!Dao.admin ? "Submit Loan for Approval (5% monthly interest)" : id < 0 ? "New Loan (5% monthly interest)" : "Edit Loan",
+                Dao.admin ? java.util.Arrays.copyOf(labels, 5) : labels, cb, cf, amt, due, why, receipt)) try {
             Integer bid = null;
             for (java.util.Map.Entry<String, Integer> en : byName.entrySet())
                 if (en.getKey().equalsIgnoreCase(cb.getText().trim())) { bid = en.getValue(); break; }
@@ -669,7 +695,10 @@ void borrowerForm(int id, Object[] row) {
             double a = amount(amt.getText());
             LocalDate dueDate = due.getDate();
             if (id < 0 && dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
-            if (id < 0) Dao.addLoan(bid, fid, a, dueDate.toString(), why.getText().trim());
+            if (!Dao.admin) {
+                Dao.submitLoan(bid, fid, a, dueDate.toString(), why.getText().trim(), receipt.jpeg);
+                msg("Sent to the admin. The loan counts once it is approved.");
+            } else if (id < 0) Dao.addLoan(bid, fid, a, dueDate.toString(), why.getText().trim());
             else {
                 String reason = reason("Edit Loan", new BigDecimal(row[2].toString()).compareTo(BigDecimal.valueOf(a)) == 0 ? "Why is this loan changing?"
                         : "Change this loan to " + Theme.php(a) + "? Interest already charged on it is recalculated.");
@@ -677,6 +706,7 @@ void borrowerForm(int id, Object[] row) {
                 Dao.updateLoan(id, bid, fid, a, dueDate.toString(), why.getText().trim(), reason);
             }
             refreshAll();
+            return;
         } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
     }
 
@@ -686,21 +716,97 @@ void borrowerForm(int id, Object[] row) {
         Object[] info = Dao.loanInfo(id).get(0);
         double bal = ((Number) info[2]).doubleValue(), left = ((BigDecimal) info[2]).subtract((BigDecimal) info[5]).doubleValue();
         if (bal <= 0) { msg("This loan is already fully paid."); return; }
-        if (left <= 0) { msg("Unverified payments already cover this loan. Verify them in Transaction Logs."); return; }
+        if (left <= 0) { msg("Unverified payments already cover this loan. " + (Dao.admin ? "Verify them" : "The admin can verify them") + " in Transaction Logs."); return; }
         JTextField amt = new JTextField(String.format(Locale.US, "%.2f", left)), ref = new JTextField();
         JComboBox<String> m = new JComboBox<>(new String[]{"CASH", "GCASH"});
         JCheckBox ok = new JCheckBox("Yes, I have seen the receipt / cash");
-        if (!form("Record Payment", new String[]{"Amount (PHP)", "Method", "GCash reference no.", "Verified?"}, amt, m, ref, ok)) return;
-        try {
+        ReceiptButton receipt = new ReceiptButton();
+        while (form(Dao.admin ? "Record Payment" : "Submit Payment for Approval",
+                new String[]{"Amount (PHP)", "Method", "GCash reference no.", Dao.admin ? "Verified?" : "Receipt photo"},
+                amt, m, ref, Dao.admin ? ok : receipt)) try {
             double v = amount(amt.getText());
             String method = (String) m.getSelectedItem();
             if (method.equals("GCASH")) {
                 if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
-                if (!ok.isSelected()) throw new Exception("Verify the GCash receipt first, then tick 'Verified'.");
+                if (Dao.admin && !ok.isSelected()) throw new Exception("Verify the GCash receipt first, then tick 'Verified'.");
+            }
+            if (!Dao.admin) {
+                Dao.submitPayment(id, v, method, ref.getText().trim(), receipt.jpeg);
+                refreshAll();
+                msg("Sent to the admin. The balance goes down once it is approved.");
+                return;
             }
             Dao.addPayment(id, v, method, ref.getText().trim(), ok.isSelected(), who);
             refreshAll();   // balance recalculates instantly (computed in the database view)
             if (!ok.isSelected()) msg("Saved as unverified. The balance goes down once you verify it in Transaction Logs.");
+            return;
+        } catch (Exception e) { err(e); }
+    }
+
+    // ---------------- Approvals ----------------
+    /** Form field that picks a receipt photo. */
+    private class ReceiptButton extends JButton {
+        byte[] jpeg;
+        ReceiptButton() {
+            super("Choose photo...");
+            addActionListener(e -> {
+                JFileChooser pick = new JFileChooser();
+                pick.setFileFilter(new FileNameExtensionFilter("Photos (JPG, PNG)", "jpg", "jpeg", "png"));
+                if (pick.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+                try {
+                    jpeg = Receipt.read(pick.getSelectedFile());
+                    setText(pick.getSelectedFile().getName());
+                } catch (java.io.IOException ex) { err(ex); }
+            });
+        }
+    }
+
+    /** Shows the receipt; the admin can approve or reject a request that is still waiting. */
+    void reviewRequest() {
+        int id = approvals.selectedId();
+        if (id < 0) { msg("Please select a request first."); return; }
+        try {
+            Object[] r = null;
+            for (Object[] x : Dao.requests()) if (((Number) x[0]).intValue() == id) r = x;
+            if (r == null) throw new IllegalArgumentException("This request no longer exists.");
+            JPanel p = new JPanel(new BorderLayout(0, 10));
+            JTextArea text = new JTextArea(r[3] + " of " + Theme.php(r[4]) + "\n" + r[6] + "\nSubmitted by " + r[5] + ", " + DataPage.Cells.shown(r[1]));
+            text.setEditable(false);
+            text.setOpaque(false);
+            text.setLineWrap(true);
+            text.setWrapStyleWord(true);
+            p.add(text, BorderLayout.NORTH);
+            ImageIcon image = new ImageIcon(Dao.receipt(id));
+            if (image.getIconWidth() > 800) image = new ImageIcon(image.getImage().getScaledInstance(800, -1, java.awt.Image.SCALE_SMOOTH));
+            JScrollPane photo = new JScrollPane(new JLabel(image));
+            photo.setPreferredSize(new Dimension(840, 440));
+            photo.getVerticalScrollBar().setUnitIncrement(24);
+            p.add(photo, BorderLayout.CENTER);
+            boolean open = Dao.admin && "PENDING".equals(r[2]);
+            Object[] options = open ? new Object[]{"Approve", "Reject", "Cancel"} : new Object[]{"Close"};
+            int choice = JOptionPane.showOptionDialog(this, p, "Request #" + id, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                    null, options, options[options.length - 1]);
+            if (!open || choice < 0 || choice > 1) return;
+            if (choice == 0) Dao.approveRequest(id);
+            else {
+                String why = reason("Reject Request", "Why is this request rejected? The staff member will see the reason.");
+                if (why == null) return;
+                Dao.rejectRequest(id, why);
+            }
+            refreshAll();
+        } catch (RuntimeException e) { err(e); }
+    }
+
+    void addStaff() {
+        JTextField user = new JTextField(), name = new JTextField();
+        JPasswordField a = new JPasswordField(), b = new JPasswordField();
+        name.putClientProperty("JTextField.placeholderText", "Vice President");
+        while (form("New Staff Login", new String[]{"Username", "Name or position", "Password", "Confirm password"}, user, name, a, b)) try {
+            if (!new String(a.getPassword()).equals(new String(b.getPassword()))) throw new Exception("The passwords do not match.");
+            Dao.addStaff(user.getText().trim(), name.getText().trim(), new String(a.getPassword()));
+            refreshAll();
+            msg("Staff login created. They can submit loans and payments for your approval.");
+            return;
         } catch (Exception e) { err(e); }
     }
 
