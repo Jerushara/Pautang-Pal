@@ -44,7 +44,7 @@ public class MainFrame extends JFrame {
     final JLabel eventExpensesTotal = new JLabel();
     Dashboard dash;
     final List<javax.swing.Timer> timers = new java.util.ArrayList<>();
-    DataPage borrowers, funds, loans, payments, interest, notifs, eventExpenses;
+    DataPage borrowers, funds, loans, payments, interest, notifs, eventExpenses, audit;
 
     public MainFrame(String who) {
         super("PautangPal - JPCS-OCC Lending Ledger");
@@ -58,7 +58,7 @@ public class MainFrame extends JFrame {
         // ---- Borrowers ----
         JButton addB = Theme.btn("+ Add Borrower", Theme.INDIGO), delB = Theme.btn("Delete", Theme.RED),
                 editB = Theme.btn("Edit", Theme.AMBER);
-        borrowers = new DataPage("Borrowers", new String[]{"ID", "Student ID", "Name", "Yr & Section", "Email"}, Dao::borrowers, addB, editB, delB);
+        borrowers = new DataPage("Borrowers", new String[]{"ID", "Student ID", "Name", "Yr & Section", "Email", "Added"}, Dao::borrowers, addB, editB, delB);
         addB.addActionListener(e -> addBorrower());
         editB.addActionListener(e -> editBorrower());
         delB.addActionListener(e -> deleteBorrower());
@@ -66,7 +66,7 @@ public class MainFrame extends JFrame {
         // ---- Fund sources ----
         JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN),
                 delF = Theme.btn("Delete", Theme.RED);
-        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Total Fund", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF);
+        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Amount", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, delF);
         addF.addActionListener(e -> addFund());
         moreF.addActionListener(e -> moreFunds());
         delF.addActionListener(e -> deleteFund());
@@ -97,7 +97,7 @@ public class MainFrame extends JFrame {
         JButton newL = Theme.btn("+ New Loan", Theme.INDIGO), payL = Theme.btn("Record Payment", Theme.GREEN),
                 notifL = Theme.btn("Notify", Theme.AMBER), allL = Theme.btn("Show All", Theme.NAVY),
                 copyL = Theme.btn("Copy Message", Theme.NAVY);
-        loans = new DataPage("Loans (selected borrower)", new String[]{"ID", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Balance", "Due", "Next Interest", "Status"},
+        loans = new DataPage("Loans (selected borrower)", new String[]{"ID", "Date Lent", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Balance", "Due", "Next Interest", "Status"},
                 () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); }, newL, payL, notifL, copyL, allL);
         borrowers.onSelect = () -> loans.refresh();
         allL.addActionListener(e -> borrowers.t.clearSelection());
@@ -108,15 +108,17 @@ public class MainFrame extends JFrame {
 
         // ---- Payments / Interest / Notifications ----
         JButton delP = Theme.btn("Delete Payment", Theme.RED);
-        payments = new DataPage("All payments", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date"}, Dao::payments, delP)
+        payments = new DataPage("All payments", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date & Time"}, Dao::payments, delP)
         .heading("Payments", "Every payment recorded against a loan.");        delP.addActionListener(e -> deletePayment());
-        interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest"}, Dao::interestLog)
+        interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest", "Recorded"}, Dao::interestLog)
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
         notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
         .heading("Notifications", "Gmail reminders and interest notices sent to borrowers.");
+        audit = new DataPage("Activity", new String[]{"ID", "Date & Time", "User", "Action", "Details"}, Dao::auditLog)
+                .heading("Audit Log", "Who did what, and when. Entries cannot be edited or deleted here.");
         JButton addExpense = Theme.btn("+ Record Event Expense", Theme.AMBER);
         eventExpenses = new DataPage("Event spending",
-                new String[]{"ID", "Event", "Description", "Amount", "Date", "Allocation", "Recorded By"},
+                new String[]{"ID", "Event", "Description", "Amount", "Date", "Allocation", "Recorded By", "Recorded"},
                 Dao::fundExpenses, addExpense)
                 .tight();
         addExpense.addActionListener(e -> recordFundExpense());
@@ -143,6 +145,7 @@ public class MainFrame extends JFrame {
         content.add(payments, "p");
         content.add(interest, "i");
         content.add(notifs, "n");
+        content.add(audit, "a");
         updateFundSummary();
 
         // ---- Sidebar ----
@@ -157,7 +160,7 @@ public class MainFrame extends JFrame {
         logo.setForeground(Color.WHITE);
         logo.setFont(Theme.serif(Font.BOLD, 22f));
         logo.setAlignmentX(0f);
-        JLabel hi = new JLabel("Hi, " + who);
+        JLabel hi = new JLabel((Dao.treasurer ? "Treasurer: " : "Hi, ") + who);
         hi.setForeground(new Color(0x6EE7B7));
         hi.setAlignmentX(0f);
         JPanel names = new JPanel();
@@ -188,11 +191,13 @@ public class MainFrame extends JFrame {
         side.add(ruleBox);
         side.add(Box.createVerticalStrut(24));
         nav(side, "Dashboard", "dash", NavButton.Kind.DASHBOARD);
-        nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
-        nav(side, "JPCS Funds Sources", "f", NavButton.Kind.FUNDS);
+        // The treasurer handles the funds; officers handle borrowers and loans.
+        if (Dao.treasurer) nav(side, "JPCS Funds Sources", "f", NavButton.Kind.FUNDS);
+        else nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
         nav(side, "Payments", "p", NavButton.Kind.PAYMENT);
         nav(side, "Interest Log", "i", NavButton.Kind.PERCENT);
-        nav(side, "Notifications", "n", NavButton.Kind.BELL);
+        if (!Dao.treasurer) nav(side, "Notifications", "n", NavButton.Kind.BELL);
+        nav(side, "Audit Log", "a", NavButton.Kind.LOG);
         navButtons.get(0).setActive(true);
         side.add(Box.createVerticalGlue());
         JButton pw = Theme.sideBtn("Change Password", false);
@@ -289,6 +294,7 @@ public class MainFrame extends JFrame {
             interest.refresh();
             notifs.refresh();
             eventExpenses.refresh();
+            audit.refresh();
         }
         catch (RuntimeException ignored) { }
     }
@@ -392,6 +398,7 @@ void borrowerForm(int id, Object[] row) {
 
     void logout() {
         if (JOptionPane.showConfirmDialog(this, "Log out of PautangPal?", "Log Out", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        try { Dao.logout(); } catch (RuntimeException ignored) { }   // a lost connection must not block logging out
         for (javax.swing.Timer t : timers) t.stop();
         dispose();
         new LoginFrame().setVisible(true);
@@ -511,7 +518,7 @@ void borrowerForm(int id, Object[] row) {
     void newLoan() {
         List<Object[]> bs = Dao.borrowers(), fs = Dao.funds();
         if (bs.isEmpty()) { msg("Please add a borrower first."); return; }
-        if (fs.isEmpty()) { msg("Please add a fund source first (JPCS Funds Sources page)."); return; }
+        if (fs.isEmpty()) { msg("There is no fund source yet. Ask the treasurer to add one."); return; }
         
         // name -> borrower id. The student no. is shown only if two borrowers have the same name.
         java.util.Map<String, Integer> same = new java.util.HashMap<>();

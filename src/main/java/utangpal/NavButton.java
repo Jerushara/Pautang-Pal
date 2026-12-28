@@ -25,7 +25,7 @@ import javax.swing.SwingConstants;
 
 /** Sidebar button with a drawn vector icon, a hover effect and a highlighted "active" state. */
 public class NavButton extends JButton {
-    public enum Kind { DASHBOARD, PEOPLE, FUNDS, PAYMENT, PERCENT, BELL }
+    public enum Kind { DASHBOARD, PEOPLE, FUNDS, PAYMENT, PERCENT, BELL, LOG }
 
     private boolean active, hover;
 
@@ -115,6 +115,10 @@ public class NavButton extends JButton {
                     g2.fill(new Rectangle2D.Double(3, 8, 13, 6));
                     g2.fill(new RoundRectangle2D.Double(1, 13, 17, 2.6, 2, 2));
                     g2.fill(new Arc2D.Double(7, 14, 5, 5, 180, 180, Arc2D.CHORD));
+                    break;
+                case LOG:
+                    g2.draw(new RoundRectangle2D.Double(2, 1, 15, 17, 4, 4));
+                    for (int row = 6; row <= 14; row += 4) g2.draw(new Line2D.Double(6, row, 13, row));
                     break;
             }
             g2.dispose();

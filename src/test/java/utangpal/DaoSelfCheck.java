@@ -1,0 +1,54 @@
+package utangpal;
+
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * Checks the treasurer login, duplicate rule, ordering and audit log against a throwaway database.
+ * Writes records, so it only runs when db.url in config.properties names a database containing "test".
+ */
+public class DaoSelfCheck {
+    public static void main(String[] args) {
+        if (!Config.get("db.url").contains("test")) throw new IllegalStateException("Point db.url at a test database first.");
+
+        check(Dao.loginWithCooldown("TREASURER", "treasurer123").status() == Dao.LoginStatus.SUCCESS, "treasurer logs in");
+        check(Dao.treasurer && Dao.actor.equals("treasurer"), "treasurer role and stored username");
+        Dao.addFund("Fees", "", 5000);
+        check(Dao.login("admin", "admin123") && !Dao.treasurer, "existing account stays an officer");
+
+        String tag = Long.toString(System.nanoTime(), 36);
+        String no = "2021-" + tag, name = "Check" + tag + ", Ana M.";
+        Dao.addBorrower(no, name, "3B", "");
+        Dao.addBorrower("", "Other" + tag + ", Ben", "1A", "");
+        Dao.addBorrower("", "Third" + tag + ", Cy", "1A", "");   // a blank ID is not a double
+        int third = id(Dao.borrowers().get(0)), first = id(Dao.borrowers().get(2));
+        check(third > first, "newest borrower first");
+        refused(() -> Dao.addBorrower("", name.toUpperCase().replace(" ", "  "), "1A", ""), "double name");
+        refused(() -> Dao.addBorrower(no.replace("-", " "), "New" + tag + ", Di", "1A", ""), "double ID");
+        refused(() -> Dao.updateBorrower(third, no, "Third" + tag + ", Cy", "1A", ""), "double ID on edit");
+        Dao.updateBorrower(first, no, name, "4A", "a@b.co");     // keeping your own name and ID is fine
+        check(audit(0).contains("EDIT BORROWER") && audit(0).contains("3B") && audit(0).contains("4A"), "edit is audited");
+
+        int fund = id(Dao.funds().get(0));
+        String due = LocalDate.now().plusDays(30).toString();
+        Dao.addLoan(first, fund, 1000, due, "");
+        refused(() -> Dao.addLoan(first, fund, 1_000_000, due, ""), "loan above the available fund");
+        check(audit(0).contains("NEW LOAN"), "refused loan is not audited");
+        Object[] loan = Dao.loans().get(0);
+        check(loan[1].toString().matches("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d"), "loan has date and time");
+        Dao.addPayment(id(loan), 200, "CASH", "", true, Dao.actor);
+        check(audit(0).contains("RECORD PAYMENT") && audit(0).contains(name), "payment is audited");
+        Dao.deletePayment(id(Dao.payments().get(0)));
+        check(audit(0).contains("DELETE PAYMENT") && audit(0).contains("200.00"), "payment deletion is audited");
+        check(!Dao.login("admin", "wrong") && audit(0).contains("FAILED LOG IN"), "failed login is audited");
+        System.out.println("All checks passed.");
+    }
+
+    static int id(Object[] row) { return ((Number) row[0]).intValue(); }
+    static String audit(int i) { List<Object[]> a = Dao.auditLog(); return a.get(i)[2] + " " + a.get(i)[3] + " " + a.get(i)[4]; }
+    static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+    static void refused(Runnable r, String what) {
+        try { r.run(); } catch (RuntimeException e) { return; }
+        throw new AssertionError("Not refused: " + what);
+    }
+}
