@@ -4,7 +4,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 
 ## Features
 - Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification)
-- Separate treasurer login: the treasurer manages fund sources and event expenses; officers manage borrowers, loans, and notifications. Both see the dashboard, payments, interest log, and audit log
+- Separate treasurer login: the treasurer manages fund sources and event expenses; officers manage borrowers, loans, and notifications. Both see the dashboard, Transaction Logs (loans released, payments, funds added, event expenses), interest log, and audit log
 - Audit Log: who did what and when (logins, borrowers, loans, payments, funds, expenses, interest, password changes)
 - Date and time are recorded for every transaction, and lists show the newest record first
 - Search box and button on every record list

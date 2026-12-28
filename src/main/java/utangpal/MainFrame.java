@@ -44,7 +44,7 @@ public class MainFrame extends JFrame {
     final JLabel eventExpensesTotal = new JLabel();
     Dashboard dash;
     final List<javax.swing.Timer> timers = new java.util.ArrayList<>();
-    DataPage borrowers, funds, loans, payments, interest, notifs, eventExpenses, audit;
+    DataPage borrowers, funds, loans, transactions, interest, notifs, eventExpenses, audit;
 
     public MainFrame(String who) {
         super("PautangPal - JPCS-OCC Lending Ledger");
@@ -108,8 +108,12 @@ public class MainFrame extends JFrame {
 
         // ---- Payments / Interest / Notifications ----
         JButton delP = Theme.btn("Delete Payment", Theme.RED);
-        payments = new DataPage("All payments", new String[]{"ID", "Borrower", "Amount", "Method", "Reference", "Verified", "Recorded by", "Date & Time"}, Dao::payments, delP)
-        .heading("Payments", "Every payment recorded against a loan.");        delP.addActionListener(e -> deletePayment());
+        delP.addActionListener(e -> deletePayment());
+        String[] logCols = {"ID", "Date & Time", "Type", "Amount", "Recorded by", "Details"};
+        // Officers record payments, so only they can take a wrong one back.
+        transactions = (Dao.treasurer ? new DataPage("All transactions", logCols, Dao::transactions)
+                : new DataPage("All transactions", logCols, Dao::transactions, delP))
+                .heading("Transaction Logs", "Loans released, payments, funds added, and event expenses.");
         interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest", "Recorded"}, Dao::interestLog)
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
         notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
@@ -142,7 +146,7 @@ public class MainFrame extends JFrame {
         content.add(fundsScreen, "f");
         SwingUtilities.invokeLater(() -> split.setDividerLocation(0.42));
         SwingUtilities.invokeLater(() -> fundTables.setDividerLocation(0.58));
-        content.add(payments, "p");
+        content.add(transactions, "t");
         content.add(interest, "i");
         content.add(notifs, "n");
         content.add(audit, "a");
@@ -194,7 +198,7 @@ public class MainFrame extends JFrame {
         // The treasurer handles the funds; officers handle borrowers and loans.
         if (Dao.treasurer) nav(side, "JPCS Funds Sources", "f", NavButton.Kind.FUNDS);
         else nav(side, "Borrowers & Loans", "b", NavButton.Kind.PEOPLE);
-        nav(side, "Payments", "p", NavButton.Kind.PAYMENT);
+        nav(side, "Transaction Logs", "t", NavButton.Kind.PAYMENT);
         nav(side, "Interest Log", "i", NavButton.Kind.PERCENT);
         if (!Dao.treasurer) nav(side, "Notifications", "n", NavButton.Kind.BELL);
         nav(side, "Audit Log", "a", NavButton.Kind.LOG);
@@ -290,7 +294,7 @@ public class MainFrame extends JFrame {
             funds.refresh();
             updateFundSummary();
             loans.refresh();
-            payments.refresh();
+            transactions.refresh();
             interest.refresh();
             notifs.refresh();
             eventExpenses.refresh();
@@ -602,11 +606,19 @@ void borrowerForm(int id, Object[] row) {
     }
 
     void deletePayment() {
-        int id = payments.selectedId();
-        if (id < 0) { msg("Please select a payment first."); return; }
-        if (JOptionPane.showConfirmDialog(this, "Delete this payment? The loan balance will increase again.", "Confirm", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
-            Dao.deletePayment(id);
+        try {
+            List<Object[]> all = Dao.payments();
+            if (all.isEmpty()) { msg("There are no payments to delete."); return; }
+            JComboBox<String> pick = new JComboBox<>();
+            for (Object[] p : all) pick.addItem("#" + p[0] + "  " + p[1] + "  " + Theme.php(p[2]) + "  " + p[3] + "  " + DataPage.Cells.shown(p[7]));
+            JPanel box = new JPanel(new BorderLayout(0, 10));
+            box.add(new JLabel("Choose the payment to delete. The loan balance will increase again."), BorderLayout.NORTH);
+            box.add(pick, BorderLayout.CENTER);
+            Object[] options = {"Delete Payment", "Cancel"};
+            if (JOptionPane.showOptionDialog(this, box, "Delete Payment", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, options, options[1]) != 0) return;
+            Dao.deletePayment(((Number) all.get(pick.getSelectedIndex())[0]).intValue());
             refreshAll();
-        }
+        } catch (RuntimeException e) { err(e); }
     }
 }
