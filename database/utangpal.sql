@@ -49,7 +49,7 @@ CREATE TABLE fund_sources (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- Event expenses use the pooled available balance; allocations show how each source was debited.
+-- Event expenses and loans use one pool: the total of all fund sources. fund_id is kept only for older records.
 CREATE TABLE fund_expenses (
   id INT AUTO_INCREMENT PRIMARY KEY,
   fund_id INT NULL,
@@ -63,20 +63,10 @@ CREATE TABLE fund_expenses (
   CONSTRAINT fk_fund_expenses_legacy_source FOREIGN KEY (fund_id) REFERENCES fund_sources(id)
 );
 
-CREATE TABLE fund_expense_allocations (
-  expense_id INT NOT NULL,
-  fund_id INT NOT NULL,
-  amount DECIMAL(12,2) NOT NULL,
-  PRIMARY KEY (expense_id, fund_id),
-  INDEX idx_fund_expense_allocations_fund (fund_id),
-  FOREIGN KEY (expense_id) REFERENCES fund_expenses(id) ON DELETE CASCADE,
-  FOREIGN KEY (fund_id) REFERENCES fund_sources(id)
-);
-
 CREATE TABLE loans (
   id INT AUTO_INCREMENT PRIMARY KEY,
   borrower_id INT NOT NULL,
-  fund_id INT NOT NULL,
+  fund_id INT NULL,
   amount DECIMAL(10,2) NOT NULL,
   monthly_rate DECIMAL(5,2) NOT NULL DEFAULT 5,
   date_lent DATE NOT NULL,
@@ -113,12 +103,11 @@ CREATE TABLE payments (
 );
 
 -- Loans and payments entered by staff (treasurer included). They count only after an officer (admin) approves them.
--- details keeps who and how much in words, so a request stays readable if its borrower, fund or loan is deleted.
+-- details keeps who and how much in words, so a request stays readable if its borrower or loan is deleted.
 CREATE TABLE approval_requests (
   id INT AUTO_INCREMENT PRIMARY KEY,
   type ENUM('LOAN','PAYMENT') NOT NULL,
   borrower_id INT NULL,
-  fund_id INT NULL,
   loan_id INT NULL,
   amount DECIMAL(10,2) NOT NULL,
   due_date DATE NULL,
@@ -134,7 +123,6 @@ CREATE TABLE approval_requests (
   decided_at DATETIME NULL,
   reason VARCHAR(255),
   FOREIGN KEY (borrower_id) REFERENCES borrowers(id) ON DELETE SET NULL,
-  FOREIGN KEY (fund_id) REFERENCES fund_sources(id) ON DELETE SET NULL,
   FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE SET NULL
 );
 
@@ -167,7 +155,7 @@ CREATE TABLE audit_log (
 
 -- Balance = principal + all interest charges - verified payments (pending = not yet verified). Always recalculated automatically.
 CREATE VIEW v_loans AS
-SELECT l.id, l.borrower_id, b.full_name, b.email, l.fund_id, f.name AS fund_name,
+SELECT l.id, l.borrower_id, b.full_name, b.email,
   l.amount AS principal, l.monthly_rate, l.date_lent, l.due_date, l.next_interest_date, l.purpose,
   IFNULL(i.interest,0) AS interest,
   l.amount+IFNULL(i.interest,0) AS total,
@@ -178,7 +166,6 @@ SELECT l.id, l.borrower_id, b.full_name, b.email, l.fund_id, f.name AS fund_name
        WHEN l.due_date<CURDATE() THEN 'OVERDUE' ELSE 'ACTIVE' END AS status
 FROM loans l
 JOIN borrowers b ON b.id=l.borrower_id
-JOIN fund_sources f ON f.id=l.fund_id
 LEFT JOIN (SELECT loan_id, SUM(amount) interest FROM interest_charges GROUP BY loan_id) i ON i.loan_id=l.id
 LEFT JOIN (SELECT loan_id, SUM(IF(verified,amount,0)) paid, SUM(IF(verified,0,amount)) pending FROM payments GROUP BY loan_id) p ON p.loan_id=l.id;
 

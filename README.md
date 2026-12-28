@@ -14,7 +14,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - Borrower form: student ID must look like `2024-33424`, middle initial is one letter, and names are capitalized automatically
 - Clickable calendar date pickers for loan due dates and event expense dates
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
-- Event fund expenses: record the event, amount, and date against pooled available funds; spending is automatically allocated across fund sources in ID order and shown in a separate table below Fund Sources
+- One unified fund: all fund sources are added together, and loans and event expenses come from that total, with no fund source to choose. Event expenses are shown in a separate table below Fund Sources
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
 - Balance = principal + interest - verified payments (automatic, instant). Unverified cash lowers the balance only after an officer clicks Verify Payment in Transaction Logs; until then monthly interest still counts the full balance
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log

@@ -72,7 +72,7 @@ public class MainFrame extends JFrame {
         // ---- Fund sources ----
         JButton addF = Theme.btn("+ Fund Source", Theme.INDIGO), moreF = Theme.btn("Add Funds", Theme.GREEN),
                 fixF = Theme.btn("Correct Amount", Theme.AMBER), delF = Theme.btn("Delete", Theme.RED);
-        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Amount", "Lent Out", "Collected", "Available"}, Dao::funds, addF, moreF, fixF, delF);
+        funds = new DataPage("Fund sources", new String[]{"ID", "Source", "Description", "Amount"}, Dao::funds, addF, moreF, fixF, delF);
         addF.addActionListener(e -> addFund());
         moreF.addActionListener(e -> moreFunds());
         fixF.addActionListener(e -> correctFund());
@@ -84,7 +84,7 @@ public class MainFrame extends JFrame {
         JLabel fundHeading = new JLabel("JPCS Funds Sources");
         fundHeading.setFont(Theme.sans(Font.BOLD, 30f));
         fundHeading.setForeground(Theme.INK);
-        JLabel fundSubtitle = new JLabel("Where the lending budget comes from and how much is still available.");
+        JLabel fundSubtitle = new JLabel("Where the lending budget comes from. All sources form one fund for loans and event expenses.");
         fundSubtitle.setFont(Theme.sans(Font.PLAIN, 14f));
         fundSubtitle.setForeground(Theme.MUTED);
         fundTitle.add(fundHeading);
@@ -104,7 +104,7 @@ public class MainFrame extends JFrame {
         JButton newL = Theme.btn("+ New Loan", Theme.INDIGO), payL = Theme.btn("Record Payment", Theme.GREEN),
                 notifL = Theme.btn("Notify", Theme.AMBER), allL = Theme.btn("Show All", Theme.NAVY),
                 copyL = Theme.btn("Copy Message", Theme.NAVY), editL = Theme.btn("Edit", Theme.AMBER), delL = Theme.btn("Delete", Theme.RED);
-        loans = new DataPage("Loans", new String[]{"ID", "Date Lent", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Unverified", "Balance", "Due", "Next Interest", "Status"},
+        loans = new DataPage("Loans", new String[]{"ID", "Date Lent", "Borrower", "Principal", "Interest", "Total", "Paid", "Unverified", "Balance", "Due", "Next Interest", "Status"},
                 () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); },
                 Dao.admin ? new JButton[]{newL, payL, editL, delL, notifL, copyL, allL} : new JButton[]{newL, payL, allL});
         borrowers.onSelect = () -> {
@@ -148,7 +148,7 @@ public class MainFrame extends JFrame {
         JButton addExpense = Theme.btn("+ Record Event Expense", Theme.AMBER), editExpense = Theme.btn("Edit", Theme.AMBER),
                 delExpense = Theme.btn("Delete", Theme.RED);
         eventExpenses = new DataPage("Event spending",
-                new String[]{"ID", "Event", "Description", "Amount", "Date", "Allocation", "Recorded By", "Recorded"},
+                new String[]{"ID", "Event", "Description", "Amount", "Date", "Recorded By", "Recorded"},
                 Dao::fundExpenses, addExpense, editExpense, delExpense)
                 .tight();
         addExpense.addActionListener(e -> recordFundExpense());
@@ -570,7 +570,8 @@ void borrowerForm(int id, Object[] row) {
         String why = reason("Delete Fund Source", "Delete this fund source?");
         if (why == null) return;
         try { Dao.deleteFund(id, why); refreshAll(); }
-        catch (RuntimeException e) { msg("Cannot delete: loans or event expenses are linked to this fund source."); }
+        catch (IllegalArgumentException e) { err(e); }
+        catch (RuntimeException e) { msg("Cannot delete: older loans or event expenses are linked to this fund source."); }
     }
 
     void recordFundExpense() { expenseForm(-1, new Object[5]); }
@@ -639,7 +640,7 @@ void borrowerForm(int id, Object[] row) {
     }
 
     // ---------------- Loans ----------------
-    void newLoan() { loanForm(-1, new Object[6]); }
+    void newLoan() { loanForm(-1, new Object[5]); }
 
     void editLoan() {
         int id = loans.selectedId();
@@ -656,11 +657,10 @@ void borrowerForm(int id, Object[] row) {
         catch (RuntimeException e) { err(e); }
     }
 
-    /** id < 0 = new loan. row = borrower id, fund id, amount, due date, purpose */
+    /** id < 0 = new loan. row = borrower id, amount, due date, purpose */
     void loanForm(int id, Object[] row) {
-        List<Object[]> bs = Dao.borrowers(), fs = Dao.funds();
+        List<Object[]> bs = Dao.borrowers();
         if (bs.isEmpty()) { msg("Please add a borrower first."); return; }
-        if (fs.isEmpty()) { msg("There is no fund source yet. Ask the treasurer to add one."); return; }
         
         // name -> borrower id. The student no. is shown only if two borrowers have the same name.
         java.util.Map<String, Integer> same = new java.util.HashMap<>();
@@ -676,34 +676,29 @@ void borrowerForm(int id, Object[] row) {
         int sb = id < 0 ? borrowers.selectedId() : ((Number) row[0]).intValue();   // new loan: pre-fill with the borrower selected in the table
         for (java.util.Map.Entry<String, Integer> en : byName.entrySet()) if (en.getValue() == sb) cb.setText(en.getKey());
     
-        JComboBox<String> cf = new JComboBox<>();
-        for (Object[] f : fs) {
-            cf.addItem(f[1] + " (Available " + Theme.php(f[6]) + ")");
-            if (f[0].equals(row[1])) cf.setSelectedIndex(cf.getItemCount() - 1);
-        }
-        JTextField amt = field(row[2]), why = field(row[4]);
-        DatePickerField due = new DatePickerField(id < 0 ? LocalDate.now().plusDays(30) : LocalDate.parse(row[3].toString()));
+        JLabel available = new JLabel(Theme.php(Dao.totalFundAvailable()));
+        JTextField amt = field(row[1]), why = field(row[3]);
+        DatePickerField due = new DatePickerField(id < 0 ? LocalDate.now().plusDays(30) : LocalDate.parse(row[2].toString()));
         ReceiptButton receipt = new ReceiptButton();
-        String[] labels = {"Borrower", "Fund Source", "Amount (PHP)", "Due date", "Purpose", "Receipt photo"};
+        String[] labels = {"Borrower", "Available funds", "Amount (PHP)", "Due date", "Purpose", "Receipt photo"};
         while (form(!Dao.admin ? "Submit Loan for Approval (5% monthly interest)" : id < 0 ? "New Loan (5% monthly interest)" : "Edit Loan",
-                Dao.admin ? java.util.Arrays.copyOf(labels, 5) : labels, cb, cf, amt, due, why, receipt)) try {
+                Dao.admin ? java.util.Arrays.copyOf(labels, 5) : labels, cb, available, amt, due, why, receipt)) try {
             Integer bid = null;
             for (java.util.Map.Entry<String, Integer> en : byName.entrySet())
                 if (en.getKey().equalsIgnoreCase(cb.getText().trim())) { bid = en.getValue(); break; }
             if (bid == null) throw new Exception("Please pick a borrower from the suggestions.");
-            int fid = ((Number) fs.get(cf.getSelectedIndex())[0]).intValue();
             double a = amount(amt.getText());
             LocalDate dueDate = due.getDate();
             if (id < 0 && dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
             if (!Dao.admin) {
-                Dao.submitLoan(bid, fid, a, dueDate.toString(), why.getText().trim(), receipt.jpeg);
+                Dao.submitLoan(bid, a, dueDate.toString(), why.getText().trim(), receipt.jpeg);
                 msg("Sent to the admin. The loan counts once it is approved.");
-            } else if (id < 0) Dao.addLoan(bid, fid, a, dueDate.toString(), why.getText().trim());
+            } else if (id < 0) Dao.addLoan(bid, a, dueDate.toString(), why.getText().trim());
             else {
-                String reason = reason("Edit Loan", new BigDecimal(row[2].toString()).compareTo(BigDecimal.valueOf(a)) == 0 ? "Why is this loan changing?"
+                String reason = reason("Edit Loan", new BigDecimal(row[1].toString()).compareTo(BigDecimal.valueOf(a)) == 0 ? "Why is this loan changing?"
                         : "Change this loan to " + Theme.php(a) + "? Interest already charged on it is recalculated.");
                 if (reason == null) return;
-                Dao.updateLoan(id, bid, fid, a, dueDate.toString(), why.getText().trim(), reason);
+                Dao.updateLoan(id, bid, a, dueDate.toString(), why.getText().trim(), reason);
             }
             refreshAll();
             return;
