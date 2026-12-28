@@ -55,7 +55,7 @@ public class Dashboard extends JPanel {
         grid.setOpaque(false);
         grid.add(stat(0, "Available Fund", StatIcon.Kind.WALLET, Theme.INDIGO));
         grid.add(stat(1, "Overdue", StatIcon.Kind.ALERT, Theme.RED));
-        grid.add(stat(2, "Outstanding", StatIcon.Kind.ARROW, Theme.INDIGO));
+        grid.add(stat(2, "Recievables", StatIcon.Kind.ARROW, Theme.INDIGO));
         grid.add(stat(3, "Total Collected", StatIcon.Kind.CHECK, Theme.INDIGO));
         JPanel top = new JPanel(new BorderLayout(0, 18));
         top.setOpaque(false);
