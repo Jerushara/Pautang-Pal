@@ -65,32 +65,106 @@ public class Dao {
     }
 
     // ---- audit log ----
-    private static void audit(Connection c, String user, String action, String details) throws SQLException {
-        String d = details.length() > 500 ? details.substring(0, 500) : details;
-        exec(c, "INSERT INTO audit_log(username,action,details) VALUES(?,?,?)", user, action, d);
+    /** One audit entry. A record ending in "#" gets the ID of the row that was just inserted. */
+    private record Entry(String user, String action, String record, String details, String before, String after, String reason) {
+        Entry(String user, String action, String record, String details) { this(user, action, record, details, "", "", ""); }
+        Entry changed(String before, String after) { return new Entry(user, action, record, details, before, after, reason); }
+        Entry because(String reason) { return new Entry(user, action, record, details, before, after, reason); }
     }
-    /** Runs one change and its audit entry together, so neither is saved without the other. */
-    private static int audited(String user, String action, String details, String sql, Object... a) {
+    private static final String SYSTEM = "SYSTEM";   // work the app does by itself (interest, automatic reminders)
+    private static String ip, device;
+
+    /** This PC's address on the network that reaches the database. */
+    private static synchronized void locate() {
+        if (ip != null) return;
+        try { device = java.net.InetAddress.getLocalHost().getHostName(); }
+        catch (java.net.UnknownHostException e) { device = "unknown"; }
+        try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+            java.util.regex.Matcher host = java.util.regex.Pattern.compile("//([^:/?]+)").matcher(Config.get("db.url"));
+            java.net.InetAddress db = java.net.InetAddress.getByName(host.find() ? host.group(1) : "localhost");
+            s.connect(db, 3306);   // only picks the network route; nothing is sent
+            ip = (db.isLoopbackAddress() ? java.net.InetAddress.getLocalHost() : s.getLocalAddress()).getHostAddress();
+        } catch (java.io.IOException | java.io.UncheckedIOException e) { ip = "unknown"; }
+    }
+
+    private static String cut(String s, int max) { return s == null ? "" : s.length() > max ? s.substring(0, max) : s; }
+
+    private static void audit(Connection c, Entry e, boolean ok) throws SQLException {
+        locate();
+        Integer id = null;
+        // A mistyped username may really be a password, so what was typed is not kept.
+        String name = SYSTEM.equals(e.user) ? SYSTEM : "(unknown account)", role = SYSTEM.equals(e.user) ? SYSTEM : null;
+        if (role == null) try (PreparedStatement ps = c.prepareStatement("SELECT id,username,role FROM users WHERE username=?")) {
+            ps.setString(1, e.user);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) { id = rs.getInt(1); name = rs.getString(2); role = rs.getString(3); }
+            }
+        }
+        String record = e.record;
+        if (record.equals("User")) record = id == null ? "" : "User #" + id;
+        if (record.endsWith("#")) record = ok ? record + lastId(c) : record.substring(0, record.length() - 1).trim();
+        exec(c, "INSERT INTO audit_log(username,user_id,role,action,record_ref,details,old_values,new_values,reason,ip_address,device,result) " +
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", name, id, role, e.action, cut(record, 60), cut(e.details, 500), cut(e.before, 500),
+                cut(e.after, 500), cut(e.reason, 255), cut(ip, 45), cut(device, 100), ok ? "SUCCESS" : "FAILED");
+    }
+    private static long lastId(Connection c) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT LAST_INSERT_ID()")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+    /** Logs a failure on its own connection, because the failed change itself was rolled back. */
+    private static void failed(Entry e, Exception why) {
+        Entry f = new Entry(e.user, e.action, e.record, (e.details.isEmpty() ? "" : e.details + ": ") + why.getMessage(), e.before, e.after, e.reason);
+        try (Connection c = Db.get()) { audit(c, f, false); }
+        catch (SQLException ex) { System.err.println("Could not write to the audit log: " + ex.getMessage()); }
+    }
+
+    private interface Work<T> { T run(Connection c) throws SQLException; }
+    /** Runs a change and its audit entry as one transaction; if it fails, nothing is saved except a FAILED entry. */
+    private static <T> T tx(Entry attempt, Work<T> work) {
         try (Connection c = Db.get()) {
             c.setAutoCommit(false);
             try {
-                int n = exec(c, sql, a);
-                if (n > 0) audit(c, user, action, details);
+                T result = work.run(c);
                 c.commit();
-                return n;
+                return result;
             } catch (SQLException | RuntimeException e) {
                 c.rollback();
                 throw e;
             }
-        } catch (SQLException e) { throw new RuntimeException(e.getMessage(), e); }
+        } catch (SQLException | RuntimeException e) {
+            failed(attempt, e);
+            throw e instanceof RuntimeException r ? r : new RuntimeException(e.getMessage(), e);
+        }
     }
-    public static void logout() {
-        try (Connection c = Db.get()) { audit(c, actor, "LOG OUT", ""); }
+    /** One statement plus its audit entry. */
+    private static int audited(Entry entry, String sql, Object... a) {
+        return tx(entry, c -> {
+            int n = exec(c, sql, a);
+            if (n > 0) audit(c, entry, true);
+            return n;
+        });
+    }
+    /** For actions that change no data, such as viewing records. */
+    public static void log(String action, String record, String details) {
+        try (Connection c = Db.get()) { audit(c, new Entry(actor, action, record, details), true); }
         catch (SQLException e) { throw new RuntimeException(e.getMessage(), e); }
     }
+    static void logAccount(String username, String action, String details, Exception failure) {
+        Entry e = new Entry(username, action, "User", details);
+        if (failure != null) { failed(e, failure); return; }
+        try (Connection c = Db.get()) { audit(c, e, true); }
+        catch (SQLException ex) { throw new RuntimeException(ex.getMessage(), ex); }
+    }
+    public static void logout() { log("LOG OUT", "User", ""); }
     // shortcut: loads and searches only the newest 2000 entries, page through the table if older ones are needed
     public static List<Object[]> auditLog() {
-        return rows("SELECT id,created_at,username,action,details FROM audit_log ORDER BY id DESC LIMIT 2000");
+        List<Object[]> out = rows("SELECT id,id,UNIX_TIMESTAMP(created_at),IF(user_id IS NULL,username,CONCAT(username,' (ID ',user_id,')'))," +
+                "role,action,record_ref,result,old_values,new_values,reason,details,ip_address,device FROM audit_log ORDER BY id DESC LIMIT 2000");
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss xxx");
+        for (Object[] r : out) r[2] = java.time.Instant.ofEpochSecond(((Number) r[2]).longValue()).atZone(java.time.ZoneId.systemDefault()).format(f);
+        return out;
     }
     private static final java.util.regex.Pattern PHP = java.util.regex.Pattern.compile("PHP ([\\d,]+\\.\\d\\d)");
     /**
@@ -104,7 +178,7 @@ public class Dao {
                 "WHEN 'ADD FUND SOURCE' THEN 'Fund source added' WHEN 'ADD FUNDS' THEN 'Funds added' " +
                 "WHEN 'DELETE FUND SOURCE' THEN 'Fund source deleted' WHEN 'NEW LOAN' THEN 'Loan released' " +
                 "WHEN 'RECORD PAYMENT' THEN 'Payment' WHEN 'DELETE PAYMENT' THEN 'Payment deleted' ELSE 'Event expense' END," +
-                "NULL AS amount,username,details FROM audit_log WHERE action IN " +
+                "NULL AS amount,username,details FROM audit_log WHERE result='SUCCESS' AND action IN " +
                 "('ADD FUND SOURCE','ADD FUNDS','DELETE FUND SOURCE','NEW LOAN','RECORD PAYMENT','DELETE PAYMENT','EVENT EXPENSE') " +
                 "UNION ALL SELECT 0,DATE_FORMAT(p.paid_at," + at + "),'Payment',p.amount,p.recorded_by," +
                 "CONCAT(p.method,IF(IFNULL(p.reference,'')='','',CONCAT(' ref ',p.reference)),' for loan #',l.id,' of ',b.full_name,IF(p.verified,'',', not verified')) " +
@@ -118,7 +192,7 @@ public class Dao {
                 // An old fund's total also holds money added later, which has its own entry above.
                 " UNION ALL SELECT 0,DATE_FORMAT(f.created_at," + at + "),'Fund source added',f.total_amount-IFNULL((" +
                 "SELECT SUM(CAST(REPLACE(SUBSTRING_INDEX(SUBSTRING(a.details,5),' ',1),',','') AS DECIMAL(12,2))) FROM audit_log a " +
-                "WHERE a.action='ADD FUNDS' AND SUBSTRING(a.details,LOCATE(' to ',a.details)+4)=f.name),0),NULL,f.name " +
+                "WHERE a.result='SUCCESS' AND a.action='ADD FUNDS' AND SUBSTRING(a.details,LOCATE(' to ',a.details)+4)=f.name),0),NULL,f.name " +
                 "FROM fund_sources f WHERE f.created_at<" + since +
                 " ORDER BY happened DESC,id DESC LIMIT 2000");
         int no = out.size();
@@ -165,6 +239,7 @@ public class Dao {
                     ps.setString(1, username);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) {
+                            audit(c, new Entry(username, "LOG IN", "User", "No account has this username"), false);
                             c.commit();
                             return new LoginResult(LoginStatus.INVALID_CREDENTIALS, 0);
                         }
@@ -181,6 +256,7 @@ public class Dao {
                 if (lockedUntil != null && lockedUntil.toLocalDateTime().isAfter(now)) {
                     int secondsLeft = (int) Math.max(1,
                             (lockedUntil.getTime() - System.currentTimeMillis() + 999) / 1000);
+                    audit(c, new Entry(storedName, "LOG IN", "User", "Account is temporarily locked"), false);
                     c.commit();
                     return new LoginResult(LoginStatus.LOCKED, secondsLeft);
                 }
@@ -192,7 +268,7 @@ public class Dao {
                         ps.setInt(1, userId);
                         ps.executeUpdate();
                     }
-                    audit(c, storedName, "LOG IN", "");
+                    audit(c, new Entry(storedName, "LOG IN", "User", ""), true);
                     c.commit();
                     actor = storedName;
                     treasurer = isTreasurer;
@@ -209,7 +285,7 @@ public class Dao {
                     ps.setInt(3, userId);
                     ps.executeUpdate();
                 }
-                audit(c, storedName, "FAILED LOG IN", nextLock != null ? "Account locked for " + LOGIN_LOCK_MINUTES + " minutes" : "");
+                audit(c, new Entry(storedName, "LOG IN", "User", "Wrong password" + (nextLock != null ? ". Account locked for " + LOGIN_LOCK_MINUTES + " minutes" : "")), false);
                 c.commit();
                 if (nextLock != null) {
                     return new LoginResult(LoginStatus.LOCKED, LOGIN_LOCK_MINUTES * 60);
@@ -228,8 +304,11 @@ public class Dao {
     }
     /** Returns false if the old password is wrong. */
     public static boolean changePassword(String u, String oldPass, String newPass) {
-        return audited(u, "CHANGE PASSWORD", "", "UPDATE users SET password_hash=?,login_failed_attempts=0,login_locked_until=NULL " +
+        Entry e = new Entry(u, "CHANGE PASSWORD", "User", "");
+        boolean ok = audited(e, "UPDATE users SET password_hash=?,login_failed_attempts=0,login_locked_until=NULL " +
                 "WHERE username=? AND password_hash=?", hash(newPass), u, hash(oldPass)) == 1;
+        if (!ok) failed(e, new Exception("Wrong current password"));
+        return ok;
     }
 
     /** Email on file for a username ("" if none or unknown user). */
@@ -260,7 +339,7 @@ public class Dao {
                     ps.executeUpdate();
                 }
                 clearRecoveryLock(c, userId);
-                audit(c, username, "RESET PASSWORD", "By emailed code");
+                audit(c, new Entry(username, "RESET PASSWORD", "User", "By emailed code"), true);
                 c.commit();
                 return true;
             } catch (SQLException e) {
@@ -293,6 +372,7 @@ public class Dao {
     public static void saveRecoverySettings(String username, String currentPassword, String email,
             String[] questions, String[] answers) {
         validateRecoverySettings(email, questions, answers);
+        String oldEmail = userEmail(username), newEmail = email == null ? "" : email.trim();
         byte[][] salts = new byte[3][];
         byte[][] answerHashes = new byte[3][];
         for (int i = 0; i < 3; i++) {
@@ -310,7 +390,11 @@ public class Dao {
                     ps.setString(1, username);
                     ps.setString(2, hash(currentPassword));
                     try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) throw new IllegalArgumentException("The current password is incorrect.");
+                        if (!rs.next()) {
+                            IllegalArgumentException wrong = new IllegalArgumentException("The current password is incorrect.");
+                            logAccount(username, "CHANGE RECOVERY SETTINGS", "", wrong);
+                            throw wrong;
+                        }
                         userId = rs.getInt(1);
                     }
                 }
@@ -345,7 +429,8 @@ public class Dao {
                         ps.executeUpdate();
                     }
                 }
-                audit(c, username, "CHANGE RECOVERY SETTINGS", "");
+                Entry e = new Entry(username, "CHANGE RECOVERY SETTINGS", "User", "Recovery questions saved");
+                audit(c, oldEmail.equals(newEmail) ? e : e.changed("Recovery email: " + oldEmail, "Recovery email: " + newEmail), true);
                 c.commit();
             } catch (SQLException e) {
                 c.rollback();
@@ -457,6 +542,7 @@ public class Dao {
                 }
                 LocalDateTime now = LocalDateTime.now();
                 if (lockedUntil != null && lockedUntil.toLocalDateTime().isAfter(now)) {
+                    logAccount(username, "RESET PASSWORD", "By recovery questions", new Exception("Recovery is temporarily locked"));
                     throw new IllegalStateException("Recovery is temporarily locked until " + lockedUntil.toLocalDateTime() + ".");
                 }
                 if (lockedUntil != null) failedAttempts = 0;
@@ -473,6 +559,8 @@ public class Dao {
                         ps.setInt(3, userId);
                         ps.executeUpdate();
                     }
+                    audit(c, new Entry(username, "RESET PASSWORD", "User", "By recovery questions. Wrong answers"
+                            + (nextLock != null ? ". Recovery locked for 15 minutes" : "")), false);
                     c.commit();
                     return false;
                 }
@@ -482,7 +570,7 @@ public class Dao {
                     ps.executeUpdate();
                 }
                 clearRecoveryLock(c, userId);
-                audit(c, username, "RESET PASSWORD", "By recovery questions");
+                audit(c, new Entry(username, "RESET PASSWORD", "User", "By recovery questions"), true);
                 c.commit();
                 return true;
             } catch (SQLException e) {
@@ -502,68 +590,72 @@ public class Dao {
         return rows("SELECT id,student_no,full_name,course_year,email,created_at FROM borrowers ORDER BY id DESC");
     }
     public static void addBorrower(String no, String name, String ys, String email) {
-        saveBorrower(-1, no, name, ys, email);
+        saveBorrower(-1, no, name, ys, email, "");
     }
-    public static void updateBorrower(int id, String no, String name, String ys, String email) {
-        saveBorrower(id, no, name, ys, email);
+    public static void updateBorrower(int id, String no, String name, String ys, String email, String reason) {
+        saveBorrower(id, no, name, ys, email, reason);
     }
     /** Ignores case, spaces and punctuation, so "2021-001" and "2021 001" count as the same. */
     static String dupKey(Object v) {
         return v == null ? "" : v.toString().toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
     /** id < 0 adds. Refuses a name or student ID that another borrower already has. */
-    private static void saveBorrower(int id, String no, String name, String ys, String email) {
-        try (Connection c = Db.get()) {
-            c.setAutoCommit(false);
-            try {
-                String nameKey = dupKey(name), noKey = dupKey(no), before = "";
-                List<Object[]> others = new ArrayList<>();
-                // FOR UPDATE over the whole table: two PCs cannot add the same person at the same moment.
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT id,student_no,full_name,course_year,email FROM borrowers FOR UPDATE");
-                        ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        if (rs.getInt(1) != id) { others.add(new Object[]{rs.getString(2), rs.getString(3)}); continue; }
-                        before = describe(rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5));
-                        // Doubles saved before this rule stay editable: only a changed name or ID is checked.
-                        if (dupKey(rs.getString(2)).equals(noKey)) noKey = "";
-                        if (dupKey(rs.getString(3)).equals(nameKey)) nameKey = "";
-                    }
+    private static void saveBorrower(int id, String no, String name, String ys, String email, String reason) {
+        Entry attempt = new Entry(actor, id < 0 ? "ADD BORROWER" : "EDIT BORROWER", "Borrower #" + (id < 0 ? "" : id), name).because(reason);
+        tx(attempt, c -> {
+            String nameKey = dupKey(name), noKey = dupKey(no);
+            String[] now = {name, no, ys, email}, was = null;
+            List<Object[]> others = new ArrayList<>();
+            // FOR UPDATE over the whole table: two PCs cannot add the same person at the same moment.
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT id,student_no,full_name,course_year,email FROM borrowers FOR UPDATE");
+                    ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (rs.getInt(1) != id) { others.add(new Object[]{rs.getString(2), rs.getString(3)}); continue; }
+                    was = new String[]{rs.getString(3), rs.getString(2), rs.getString(4), rs.getString(5)};
+                    // Doubles saved before this rule stay editable: only a changed name or ID is checked.
+                    if (dupKey(was[1]).equals(noKey)) noKey = "";
+                    if (dupKey(was[0]).equals(nameKey)) nameKey = "";
                 }
-                for (Object[] o : others) {
-                    if (!noKey.isEmpty() && noKey.equals(dupKey(o[0])))
-                        throw new IllegalArgumentException("Student ID " + no + " already belongs to " + o[1] + ".");
-                    if (!nameKey.isEmpty() && nameKey.equals(dupKey(o[1])))
-                        throw new IllegalArgumentException(o[1] + " is already in the borrowers list"
-                                + (dupKey(o[0]).isEmpty() ? "." : " (Student ID " + o[0] + ")."));
-                }
-                String after = describe(no, name, ys, email);
-                if (id < 0) {
-                    exec(c, "INSERT INTO borrowers(student_no,full_name,course_year,email) VALUES(?,?,?,?)", no, name, ys, email);
-                    audit(c, actor, "ADD BORROWER", after);
-                } else if (exec(c, "UPDATE borrowers SET student_no=?,full_name=?,course_year=?,email=? WHERE id=?",
-                        no, name, ys, email, id) > 0) {
-                    audit(c, actor, "EDIT BORROWER", "From: " + before + " | To: " + after);
-                }
-                c.commit();
-            } catch (SQLException | RuntimeException e) {
-                c.rollback();
-                throw e;
             }
-        } catch (SQLException e) { throw new RuntimeException(e.getMessage(), e); }
+            if (id >= 0 && was == null) throw new IllegalArgumentException("This borrower no longer exists.");
+            for (Object[] o : others) {
+                if (!noKey.isEmpty() && noKey.equals(dupKey(o[0])))
+                    throw new IllegalArgumentException("Student ID " + no + " already belongs to " + o[1] + ".");
+                if (!nameKey.isEmpty() && nameKey.equals(dupKey(o[1])))
+                    throw new IllegalArgumentException(o[1] + " is already in the borrowers list"
+                            + (dupKey(o[0]).isEmpty() ? "." : " (Student ID " + o[0] + ")."));
+            }
+            if (id < 0) exec(c, "INSERT INTO borrowers(student_no,full_name,course_year,email) VALUES(?,?,?,?)", no, name, ys, email);
+            else exec(c, "UPDATE borrowers SET student_no=?,full_name=?,course_year=?,email=? WHERE id=?", no, name, ys, email, id);
+            audit(c, attempt.changed(was == null ? "" : describe(was, now), describe(now, was)), true);
+            return null;
+        });
     }
-    private static String describe(String no, String name, String ys, String email) {
-        return name + ", ID " + (no == null || no.isBlank() ? "none" : no) + ", " + ys + ", "
-                + (email == null || email.isBlank() ? "no email" : email);
+    /** Borrower fields as text; with something to compare to, only the fields that differ. */
+    private static String describe(String[] v, String[] other) {
+        String[] labels = {"Name", "Student ID", "Yr & Section", "Email"};
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < v.length; i++) {
+            String x = v[i] == null ? "" : v[i];
+            if (other == null || !x.equals(other[i] == null ? "" : other[i])) out.add(labels[i] + ": " + (x.isBlank() ? "none" : x));
+        }
+        return String.join("; ", out);
     }
     public static boolean hasLoans(int borrowerId) {
         return !rows("SELECT id FROM loans WHERE borrower_id=? LIMIT 1", borrowerId).isEmpty();
     }
-    public static void deleteBorrower(int id) {
-        List<Object[]> r = rows("SELECT full_name,student_no FROM borrowers WHERE id=?", id);
+    public static void deleteBorrower(int id, String reason) {
+        List<Object[]> r = rows("SELECT full_name,student_no,course_year,email FROM borrowers WHERE id=?", id);
         if (r.isEmpty()) return;
-        audited(actor, "DELETE BORROWER", r.get(0)[0] + ", ID " + (dupKey(r.get(0)[1]).isEmpty() ? "none" : r.get(0)[1]),
-                "DELETE FROM borrowers WHERE id=? AND NOT EXISTS (SELECT 1 FROM loans WHERE borrower_id=?)", id, id);
+        String[] was = Arrays.stream(r.get(0)).map(v -> v == null ? "" : v.toString()).toArray(String[]::new);
+        Entry e = new Entry(actor, "DELETE BORROWER", "Borrower #" + id, was[0]).changed(describe(was, null), "").because(reason);
+        tx(e, c -> {
+            if (exec(c, "DELETE FROM borrowers WHERE id=? AND NOT EXISTS (SELECT 1 FROM loans WHERE borrower_id=?)", id, id) == 0)
+                throw new IllegalArgumentException("Cannot delete: this borrower has loan records.");
+            audit(c, e, true);
+            return null;
+        });
     }
 
     // ---- fund sources ----
@@ -576,10 +668,6 @@ public class Dao {
                 "IFNULL((SELECT SUM(p.amount) FROM payments p JOIN loans l ON l.id=p.loan_id WHERE l.fund_id=f.id),0) AS collected," +
                 "IFNULL((SELECT SUM(a.amount) FROM fund_expense_allocations a WHERE a.fund_id=f.id),0) AS event_expenses " +
                 "FROM fund_sources f) t ORDER BY id DESC");
-    }
-    public static double fundAvailable(int id) {
-        for (Object[] r : funds()) if (((Number) r[0]).intValue() == id) return ((Number) r[6]).doubleValue();
-        return 0;
     }
     public static BigDecimal totalFundAvailable() {
         BigDecimal total = BigDecimal.ZERO;
@@ -626,15 +714,36 @@ public class Dao {
         return balances;
     }
     public static void addFund(String name, String desc, double amount) {
-        audited(actor, "ADD FUND SOURCE", name + ", " + Theme.php(amount),
+        audited(new Entry(actor, "ADD FUND SOURCE", "Fund source #", name + ", " + Theme.php(amount)).changed("", "Amount: " + Theme.php(amount)),
                 "INSERT INTO fund_sources(name,description,total_amount) VALUES(?,?,?)", name, desc, amount);
     }
     public static void addToFund(int id, double amount) {
-        audited(actor, "ADD FUNDS", Theme.php(amount) + " to " + fundName(id),
-                "UPDATE fund_sources SET total_amount=total_amount+? WHERE id=?", amount, id);
+        Entry e = new Entry(actor, "ADD FUNDS", "Fund source #" + id, Theme.php(amount) + " to " + fundName(id));
+        tx(e, c -> {
+            BigDecimal before = decimal(c, "SELECT total_amount FROM fund_sources WHERE id=? FOR UPDATE", id);
+            exec(c, "UPDATE fund_sources SET total_amount=total_amount+? WHERE id=?", amount, id);
+            BigDecimal after = decimal(c, "SELECT total_amount FROM fund_sources WHERE id=?", id);
+            audit(c, e.changed("Amount: " + Theme.php(before), "Amount: " + Theme.php(after)), true);
+            return null;
+        });
     }
-    public static void deleteFund(int id) {
-        audited(actor, "DELETE FUND SOURCE", fundName(id), "DELETE FROM fund_sources WHERE id=?", id);
+    public static void deleteFund(int id, String reason) {
+        List<Object[]> r = rows("SELECT total_amount FROM fund_sources WHERE id=?", id);
+        audited(new Entry(actor, "DELETE FUND SOURCE", "Fund source #" + id, fundName(id))
+                        .changed(r.isEmpty() ? "" : "Amount: " + Theme.php(r.get(0)[0]), "").because(reason),
+                "DELETE FROM fund_sources WHERE id=?", id);
+    }
+    private static BigDecimal decimal(Connection c, String sql, int id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("This record no longer exists.");
+                return rs.getBigDecimal(1);
+            }
+        }
+    }
+    private static String loanBalance(Connection c, int loanId) throws SQLException {
+        return "Loan balance: " + Theme.php(decimal(c, "SELECT balance FROM v_loans WHERE id=?", loanId));
     }
     private static String fundName(int id) {
         List<Object[]> r = rows("SELECT name FROM fund_sources WHERE id=?", id);
@@ -653,57 +762,50 @@ public class Dao {
         if (amount <= 0) throw new IllegalArgumentException("Expense amount must be greater than 0.");
         if (eventName == null || eventName.isBlank()) throw new IllegalArgumentException("Event name is required.");
         if (expenseDate == null) throw new IllegalArgumentException("Expense date is required.");
-        try (Connection c = Db.get()) {
-            c.setAutoCommit(false);
-            try {
-                Map<Integer, BigDecimal> balances = lockAllFundBalances(c);
-                BigDecimal available = balances.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-                BigDecimal remaining = BigDecimal.valueOf(amount);
-                if (remaining.compareTo(available) > 0) {
-                    throw new IllegalArgumentException("Insufficient funds. Available: PHP "
-                            + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
-                }
-                int expenseId;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO fund_expenses(event_name,description,amount,expense_date,recorded_by) VALUES(?,?,?,?,?)",
-                        Statement.RETURN_GENERATED_KEYS)) {
-                    ps.setString(1, eventName.trim());
-                    ps.setString(2, description == null || description.isBlank() ? null : description.trim());
-                    ps.setDouble(3, amount);
-                    ps.setDate(4, expenseDate);
-                    ps.setString(5, recordedBy);
-                    ps.executeUpdate();
-                    try (ResultSet keys = ps.getGeneratedKeys()) {
-                        if (!keys.next()) throw new SQLException("Could not retrieve the new expense ID.");
-                        expenseId = keys.getInt(1);
-                    }
-                }
-                for (Map.Entry<Integer, BigDecimal> entry : balances.entrySet()) {
-                    if (remaining.signum() == 0) break;
-                    BigDecimal allocation = entry.getValue().max(BigDecimal.ZERO).min(remaining);
-                    if (allocation.signum() == 0) continue;
-                    try (PreparedStatement ps = c.prepareStatement(
-                            "INSERT INTO fund_expense_allocations(expense_id,fund_id,amount) VALUES(?,?,?)")) {
-                        ps.setInt(1, expenseId);
-                        ps.setInt(2, entry.getKey());
-                        ps.setBigDecimal(3, allocation);
-                        ps.executeUpdate();
-                    }
-                    remaining = remaining.subtract(allocation);
-                }
-                if (remaining.signum() > 0) throw new SQLException("Could not allocate the full event expense.");
-                audit(c, recordedBy, "EVENT EXPENSE", eventName.trim() + ", " + Theme.php(amount) + ", dated " + expenseDate);
-                c.commit();
-            } catch (SQLException e) {
-                c.rollback();
-                throw e;
-            } catch (RuntimeException e) {
-                c.rollback();
-                throw e;
+        Entry entry = new Entry(recordedBy, "EVENT EXPENSE", "Event expense #",
+                eventName.trim() + ", " + Theme.php(amount) + ", dated " + expenseDate);
+        tx(entry, c -> {
+            Map<Integer, BigDecimal> balances = lockAllFundBalances(c);
+            BigDecimal available = balances.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal remaining = BigDecimal.valueOf(amount);
+            if (remaining.compareTo(available) > 0) {
+                throw new IllegalArgumentException("Insufficient funds. Available: PHP "
+                        + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
             }
-        } catch (SQLException e) {
-            throw new RuntimeException(e.getMessage(), e);
-        }
+            int expenseId;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO fund_expenses(event_name,description,amount,expense_date,recorded_by) VALUES(?,?,?,?,?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, eventName.trim());
+                ps.setString(2, description == null || description.isBlank() ? null : description.trim());
+                ps.setDouble(3, amount);
+                ps.setDate(4, expenseDate);
+                ps.setString(5, recordedBy);
+                ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    if (!keys.next()) throw new SQLException("Could not retrieve the new expense ID.");
+                    expenseId = keys.getInt(1);
+                }
+            }
+            for (Map.Entry<Integer, BigDecimal> fund : balances.entrySet()) {
+                if (remaining.signum() == 0) break;
+                BigDecimal allocation = fund.getValue().max(BigDecimal.ZERO).min(remaining);
+                if (allocation.signum() == 0) continue;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO fund_expense_allocations(expense_id,fund_id,amount) VALUES(?,?,?)")) {
+                    ps.setInt(1, expenseId);
+                    ps.setInt(2, fund.getKey());
+                    ps.setBigDecimal(3, allocation);
+                    ps.executeUpdate();
+                }
+                remaining = remaining.subtract(allocation);
+            }
+            if (remaining.signum() > 0) throw new SQLException("Could not allocate the full event expense.");
+            BigDecimal left = available.subtract(BigDecimal.valueOf(amount));
+            audit(c, new Entry(recordedBy, entry.action, entry.record + expenseId, entry.details)
+                    .changed("Available funds: " + Theme.php(available), "Available funds: " + Theme.php(left)), true);
+            return null;
+        });
     }
 
     // ---- loans ----
@@ -720,37 +822,29 @@ public class Dao {
     public static void addLoan(int borrowerId, int fundId, double amount, String due, String purpose) {
         List<Object[]> b = rows("SELECT full_name FROM borrowers WHERE id=?", borrowerId);
         String borrower = b.isEmpty() ? "borrower #" + borrowerId : b.get(0)[0].toString(), fund = fundName(fundId);
-        try (Connection c = Db.get()) {
-            c.setAutoCommit(false);
-            try {
-                BigDecimal available = lockAndGetAvailable(c, fundId);
-                if (BigDecimal.valueOf(amount).compareTo(available) > 0) {
-                    throw new IllegalArgumentException("Insufficient funds. Available: PHP "
-                            + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
-                }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO loans(borrower_id,fund_id,amount,monthly_rate,date_lent,due_date,next_interest_date,purpose) " +
-                        "VALUES(?,?,?,?,CURDATE(),?,DATE_ADD(CURDATE(),INTERVAL 1 MONTH),?)")) {
-                    ps.setInt(1, borrowerId);
-                    ps.setInt(2, fundId);
-                    ps.setDouble(3, amount);
-                    ps.setDouble(4, MONTHLY_RATE);
-                    ps.setDate(5, java.sql.Date.valueOf(due));
-                    ps.setString(6, purpose);
-                    ps.executeUpdate();
-                }
-                audit(c, actor, "NEW LOAN", borrower + ", " + Theme.php(amount) + " from " + fund + ", due " + due);
-                c.commit();
-            } catch (SQLException e) {
-                c.rollback();
-                throw e;
-            } catch (RuntimeException e) {
-                c.rollback();
-                throw e;
+        Entry entry = new Entry(actor, "NEW LOAN", "Loan #", borrower + ", " + Theme.php(amount) + " from " + fund + ", due " + due)
+                .changed("", "Principal: " + Theme.php(amount) + "; Monthly rate: " + MONTHLY_RATE + "%; Due: " + due
+                        + (purpose == null || purpose.isBlank() ? "" : "; Purpose: " + purpose));
+        tx(entry, c -> {
+            BigDecimal available = lockAndGetAvailable(c, fundId);
+            if (BigDecimal.valueOf(amount).compareTo(available) > 0) {
+                throw new IllegalArgumentException("Insufficient funds. Available: PHP "
+                        + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
             }
-        } catch (SQLException e) {
-            throw new RuntimeException(e.getMessage(), e);
-        }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO loans(borrower_id,fund_id,amount,monthly_rate,date_lent,due_date,next_interest_date,purpose) " +
+                    "VALUES(?,?,?,?,CURDATE(),?,DATE_ADD(CURDATE(),INTERVAL 1 MONTH),?)")) {
+                ps.setInt(1, borrowerId);
+                ps.setInt(2, fundId);
+                ps.setDouble(3, amount);
+                ps.setDouble(4, MONTHLY_RATE);
+                ps.setDate(5, java.sql.Date.valueOf(due));
+                ps.setString(6, purpose);
+                ps.executeUpdate();
+            }
+            audit(c, entry, true);
+            return null;
+        });
     }
     /** name, email, balance, due_date, status */
     public static List<Object[]> loanInfo(int id) {
@@ -778,27 +872,16 @@ public class Dao {
      * Returns false if another PC already applied it (prevents double interest on LAN).
      */
     public static boolean chargeInterest(int loanId, java.sql.Date expected, double amount, double rate, double before) {
-        String label = loanLabel(loanId);
-        try (Connection c = Db.get()) {
-            c.setAutoCommit(false);
-            try (PreparedStatement up = c.prepareStatement(
-                         "UPDATE loans SET next_interest_date=DATE_ADD(next_interest_date,INTERVAL 1 MONTH) WHERE id=? AND next_interest_date=?");
-                 PreparedStatement in = c.prepareStatement(
-                         "INSERT INTO interest_charges(loan_id,amount,rate,balance_before,applied_on) VALUES(?,?,?,?,?)")) {
-                up.setInt(1, loanId);
-                up.setDate(2, expected);
-                if (up.executeUpdate() != 1) { c.rollback(); return false; }
-                in.setInt(1, loanId);
-                in.setDouble(2, amount);
-                in.setDouble(3, rate);
-                in.setDouble(4, before);
-                in.setDate(5, expected);
-                in.executeUpdate();
-                audit(c, "SYSTEM", "MONTHLY INTEREST", Theme.php(amount) + " on " + label + ", for " + expected);
-                c.commit();
-                return true;
-            } catch (SQLException e) { c.rollback(); throw e; }
-        } catch (SQLException e) { throw new RuntimeException(e.getMessage(), e); }
+        Entry entry = new Entry(SYSTEM, "MONTHLY INTEREST", "Loan #" + loanId, Theme.php(amount) + " on " + loanLabel(loanId) + ", for " + expected)
+                .changed("Loan balance: " + Theme.php(before), "Loan balance: " + Theme.php(before + amount));
+        return tx(entry, c -> {
+            if (exec(c, "UPDATE loans SET next_interest_date=DATE_ADD(next_interest_date,INTERVAL 1 MONTH) WHERE id=? AND next_interest_date=?",
+                    loanId, expected) != 1) return false;
+            exec(c, "INSERT INTO interest_charges(loan_id,amount,rate,balance_before,applied_on) VALUES(?,?,?,?,?)",
+                    loanId, amount, rate, before, expected);
+            audit(c, entry, true);
+            return true;
+        });
     }
     public static List<Object[]> interestLog() {
         return rows("SELECT c.id,b.full_name,c.applied_on,c.balance_before,c.rate,c.amount,DATE_FORMAT(c.created_at,'%Y-%m-%d %H:%i') FROM interest_charges c " +
@@ -811,64 +894,66 @@ public class Dao {
                     "JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id ORDER BY p.id DESC");
     }
     public static void addPayment(int loanId, double amt, String method, String ref, boolean verified, String by) {
-        audited(by, "RECORD PAYMENT", Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId) + (verified ? "" : ", not verified"),
-                "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by) VALUES(?,?,?,?,?,?)", loanId, amt, method, ref, verified, by);
+        Entry entry = new Entry(by, "RECORD PAYMENT", "Payment #", Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref)
+                + " for " + loanLabel(loanId) + (verified ? "" : ", not verified"));
+        tx(entry, c -> {
+            decimal(c, "SELECT amount FROM loans WHERE id=? FOR UPDATE", loanId);   // one payment per loan at a time, across PCs
+            BigDecimal balance = decimal(c, "SELECT balance FROM v_loans WHERE id=?", loanId);
+            if (BigDecimal.valueOf(amt).compareTo(balance) > 0)
+                throw new IllegalArgumentException("The amount exceeds the balance (" + Theme.php(balance) + ").");
+            exec(c, "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by) VALUES(?,?,?,?,?,?)", loanId, amt, method, ref, verified, by);
+            audit(c, entry.changed("Loan balance: " + Theme.php(balance), loanBalance(c, loanId)), true);
+            return null;
+        });
     }
-    public static void deletePayment(int id) {
-        try (Connection c = Db.get()) {
-            c.setAutoCommit(false);
-            try {
-                int fundId, loanId;
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT l.fund_id,l.id FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.id=? FOR UPDATE")) {
-                    ps.setInt(1, id);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) {
-                            c.commit();
-                            return;
-                        }
-                        fundId = rs.getInt(1);
-                        loanId = rs.getInt(2);
+    public static void deletePayment(int id, String reason) {
+        Entry entry = new Entry(actor, "DELETE PAYMENT", "Payment #" + id, "").because(reason);
+        tx(entry, c -> {
+            int fundId, loanId;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT l.fund_id,l.id FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.id=? FOR UPDATE")) {
+                ps.setInt(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
                     }
+                    fundId = rs.getInt(1);
+                    loanId = rs.getInt(2);
                 }
-
-                BigDecimal available = lockAndGetAvailable(c, fundId);
-                BigDecimal paymentAmount;
-                try (PreparedStatement ps = c.prepareStatement("SELECT amount FROM payments WHERE id=?")) {
-                    ps.setInt(1, id);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) {
-                            c.commit();
-                            return;
-                        }
-                        paymentAmount = rs.getBigDecimal(1);
-                    }
-                }
-                if (available.subtract(paymentAmount).signum() < 0) {
-                    throw new IllegalArgumentException(
-                            "Cannot delete this payment because the funds have already been lent or spent.");
-                }
-                try (PreparedStatement ps = c.prepareStatement("DELETE FROM payments WHERE id=?")) {
-                    ps.setInt(1, id);
-                    ps.executeUpdate();
-                }
-                audit(c, actor, "DELETE PAYMENT", Theme.php(paymentAmount) + " from " + loanLabel(loanId));
-                c.commit();
-            } catch (SQLException e) {
-                c.rollback();
-                throw e;
-            } catch (RuntimeException e) {
-                c.rollback();
-                throw e;
             }
-        } catch (SQLException e) {
-            throw new RuntimeException(e.getMessage(), e);
-        }
+
+            BigDecimal available = lockAndGetAvailable(c, fundId);
+            BigDecimal paymentAmount;
+            try (PreparedStatement ps = c.prepareStatement("SELECT amount FROM payments WHERE id=?")) {
+                ps.setInt(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    paymentAmount = rs.getBigDecimal(1);
+                }
+            }
+            if (available.subtract(paymentAmount).signum() < 0) {
+                throw new IllegalArgumentException(
+                        "Cannot delete this payment because the funds have already been lent or spent.");
+            }
+            String before = loanBalance(c, loanId);
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM payments WHERE id=?")) {
+                ps.setInt(1, id);
+                ps.executeUpdate();
+            }
+            audit(c, new Entry(actor, entry.action, entry.record, Theme.php(paymentAmount) + " from " + loanLabel(loanId))
+                    .changed(before, loanBalance(c, loanId)).because(reason), true);
+            return null;
+        });
     }
 
     // ---- notifications / stats ----
     public static void logNotif(int loanId, String type, String channel, String status) {
         exec("INSERT INTO notifications(loan_id,type,channel,status) VALUES(?,?,?,?)", loanId, type, channel, status);
+        Entry e = new Entry(type.equals("MANUAL") ? actor : SYSTEM, "SEND NOTICE", "Loan #" + loanId, type + " by " + channel + " for " + loanLabel(loanId));
+        try (Connection c = Db.get()) { audit(c, e, status.equals("SENT")); }
+        catch (SQLException ex) { throw new RuntimeException(ex.getMessage(), ex); }
     }
     public static List<Object[]> notifications() {
         return rows("SELECT n.id,b.full_name,n.type,n.channel,n.status,n.sent_at FROM notifications n " +

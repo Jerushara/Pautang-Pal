@@ -185,6 +185,12 @@ public class LoginFrame extends JFrame {
                                     + "Back it up, then in phpMyAdmin run <b>database/add_treasurer_audit.sql</b> once.<br>"
                                     + "Do not rerun utangpal.sql: it erases all saved data.</html>",
                             "Database update required", JOptionPane.ERROR_MESSAGE);
+                } else if (String.valueOf(ex.getMessage()).contains("Unknown column 'user_id'")) {
+                    JOptionPane.showMessageDialog(this,
+                            "<html>The database needs the audit log update.<br>"
+                                    + "Back it up, then in phpMyAdmin run <b>database/upgrade_audit_log.sql</b> once.<br>"
+                                    + "Do not rerun utangpal.sql: it erases all saved data.</html>",
+                            "Database update required", JOptionPane.ERROR_MESSAGE);
                 } else if (isMissingLoginCooldownSchema(ex)) {
                     JOptionPane.showMessageDialog(this,
                             "<html>The database is missing the login cooldown columns.<br>"

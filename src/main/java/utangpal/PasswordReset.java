@@ -11,6 +11,11 @@ public class PasswordReset {
 
     /** Emails a fresh code to the account's email. Throws a readable error if it can't. */
     public static synchronized void start(String username) throws Exception {
+        try { send(username); }
+        catch (Exception e) { Dao.logAccount(username, "REQUEST PASSWORD RESET", "", e); throw e; }
+        Dao.logAccount(username, "REQUEST PASSWORD RESET", "Code emailed", null);
+    }
+    private static void send(String username) throws Exception {
         long now = System.currentTimeMillis();
         if (now - lastSent < 30_000) throw new Exception("Please wait a few seconds before requesting another code.");
         String email = Dao.userEmail(username);
@@ -31,6 +36,10 @@ public class PasswordReset {
 
     /** Checks the code and sets the new password. Throws a readable error if anything is wrong. */
     public static synchronized void reset(String username, String entered, String newPass) throws Exception {
+        try { check(username, entered, newPass); }
+        catch (Exception e) { Dao.logAccount(username, "RESET PASSWORD", "By emailed code", e); throw e; }
+    }
+    private static void check(String username, String entered, String newPass) throws Exception {
         if (code == null || !username.equalsIgnoreCase(user)) throw new Exception("Please request a new code first.");
         if (System.currentTimeMillis() > expires) { clear(); throw new Exception("The code has expired. Please request a new one."); }
         if (++tries > 5) { clear(); throw new Exception("Too many wrong attempts. Please request a new code."); }

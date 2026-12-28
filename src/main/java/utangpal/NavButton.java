@@ -51,6 +51,7 @@ public class NavButton extends JButton {
     }
 
     public void setActive(boolean a) { active = a; repaint(); }
+    public boolean isActive() { return active; }
 
     @Override
     protected void paintComponent(Graphics g) {

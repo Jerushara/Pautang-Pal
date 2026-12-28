@@ -43,6 +43,7 @@ public class MainFrame extends JFrame {
     final JLabel availableFundsTotal = new JLabel();
     final JLabel eventExpensesTotal = new JLabel();
     Dashboard dash;
+    private int viewed = -1;   // borrower whose loans were last logged as viewed
     final List<javax.swing.Timer> timers = new java.util.ArrayList<>();
     DataPage borrowers, funds, loans, transactions, interest, notifs, eventExpenses, audit;
 
@@ -99,7 +100,12 @@ public class MainFrame extends JFrame {
                 copyL = Theme.btn("Copy Message", Theme.NAVY);
         loans = new DataPage("Loans (selected borrower)", new String[]{"ID", "Date Lent", "Borrower", "Fund Source", "Principal", "Interest", "Total", "Paid", "Balance", "Due", "Next Interest", "Status"},
                 () -> { int b = borrowers.selectedId(); return b < 0 ? Dao.loans() : Dao.loansFor(b); }, newL, payL, notifL, copyL, allL);
-        borrowers.onSelect = () -> loans.refresh();
+        borrowers.onSelect = () -> {
+            loans.refresh();
+            int b = borrowers.selectedId();
+            if (b >= 0 && b != viewed) viewing("Borrower #" + b, "Loans of " + borrowers.m.getValueAt(borrowers.t.convertRowIndexToModel(borrowers.t.getSelectedRow()), 2));
+            viewed = b;
+        };
         allL.addActionListener(e -> borrowers.t.clearSelection());
         newL.addActionListener(e -> newLoan());
         payL.addActionListener(e -> recordPayment());
@@ -118,8 +124,9 @@ public class MainFrame extends JFrame {
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
         notifs = new DataPage("Notification history", new String[]{"ID", "Borrower", "Type", "Channel", "Status", "Sent At"}, Dao::notifications)
         .heading("Notifications", "Gmail reminders and interest notices sent to borrowers.");
-        audit = new DataPage("Activity", new String[]{"ID", "Date & Time", "User", "Action", "Details"}, Dao::auditLog)
-                .heading("Audit Log", "Who did what, and when. Entries cannot be edited or deleted here.");
+        audit = new DataPage("Activity", new String[]{"ID", "Entry No.", "Date & Time", "User", "Role", "Action", "Record", "Result",
+                "Old Values", "New Values", "Reason", "Details", "IP Address", "Device"}, Dao::auditLog)
+                .heading("Audit Log", "Who did what, to which record, when, from where, and with what result. Entries cannot be edited or deleted here.");
         JButton addExpense = Theme.btn("+ Record Event Expense", Theme.AMBER);
         eventExpenses = new DataPage("Event spending",
                 new String[]{"ID", "Event", "Description", "Amount", "Date", "Allocation", "Recorded By", "Recorded"},
@@ -280,11 +287,29 @@ public class MainFrame extends JFrame {
         b.addActionListener(e -> {
             refreshAll();
             cards.show(content, card);
+            // Fund sources are the only page without borrower records.
+            if (!b.isActive() && !card.equals("f")) viewing(text, "Opened the page");
             for (NavButton n : navButtons) n.setActive(n == b);
         });
         navButtons.add(b);
         side.add(b);
         side.add(Box.createVerticalStrut(4));
+    }
+
+    private void viewing(String record, String details) {
+        try { Dao.log("VIEW", record, details); } catch (RuntimeException e) { err(e); }
+    }
+
+    /** Asks why before a sensitive change; null if cancelled. */
+    private String reason(String title, String question) {
+        JTextField why = new JTextField();
+        JPanel p = new JPanel(new GridLayout(0, 1, 0, 6));
+        p.add(new JLabel(question));
+        p.add(new JLabel("Reason (required, kept in the audit log)"));
+        p.add(why);
+        while (JOptionPane.showConfirmDialog(this, p, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.OK_OPTION)
+            if (why.getText().isBlank()) msg("Please enter a reason."); else return why.getText().trim();
+        return null;
     }
 
     void refreshAll() {
@@ -389,7 +414,13 @@ void borrowerForm(int id, Object[] row) {
             String ysec = yr.getSelectedItem() + "" + sec.getSelectedItem();
 
             if (id < 0) Dao.addBorrower(sno, name, ysec, em.getText().trim());
-            else Dao.updateBorrower(id, sno, name, ysec, em.getText().trim());
+            else {
+                // Identity and contact changes need a reason; year and section do not.
+                boolean sensitive = !name.equals(full) || !sno.equals(oldNo) || !em.getText().trim().equals(row[4] == null ? "" : row[4].toString().trim());
+                String why = sensitive ? reason("Edit Borrower", "Why is this borrower's name, student ID or email changing?") : "";
+                if (why == null) continue;
+                Dao.updateBorrower(id, sno, name, ysec, em.getText().trim(), why);
+            }
             refreshAll();
             return;
         } catch (Exception e) { err(e); }
@@ -402,8 +433,9 @@ void borrowerForm(int id, Object[] row) {
         if (id < 0) { msg("Please select a borrower first."); return; }
         try {
             if (Dao.hasLoans(id)) { msg("Cannot delete: this borrower has loan records (including fully paid loans)."); return; }
-            if (JOptionPane.showConfirmDialog(this, "Delete this borrower?", "Confirm", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
-                Dao.deleteBorrower(id);
+            String why = reason("Delete Borrower", "Delete this borrower?");
+            if (why != null) {
+                Dao.deleteBorrower(id, why);
                 borrowers.t.clearSelection();
                 refreshAll();
             }
@@ -484,8 +516,9 @@ void borrowerForm(int id, Object[] row) {
     void deleteFund() {
         int id = funds.selectedId();
         if (id < 0) { msg("Please select a fund source first."); return; }
-        if (JOptionPane.showConfirmDialog(this, "Delete this fund source?", "Confirm", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
-        try { Dao.deleteFund(id); refreshAll(); }
+        String why = reason("Delete Fund Source", "Delete this fund source?");
+        if (why == null) return;
+        try { Dao.deleteFund(id, why); refreshAll(); }
         catch (RuntimeException e) { msg("Cannot delete: loans or event expenses are linked to this fund source."); }
     }
 
@@ -563,8 +596,6 @@ void borrowerForm(int id, Object[] row) {
             double a = amount(amt.getText());
             LocalDate dueDate = due.getDate();
             if (dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
-            double avail = Dao.fundAvailable(fid);
-            if (a > avail + 0.005) throw new Exception("Insufficient funds. Available: " + Theme.php(avail));
             Dao.addLoan(bid, fid, a, dueDate.toString(), why.getText().trim());
             refreshAll();
         } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
@@ -581,7 +612,6 @@ void borrowerForm(int id, Object[] row) {
         if (!form("Record Payment", new String[]{"Amount (PHP)", "Method", "GCash reference no.", "Verified?"}, amt, m, ref, ok)) return;
         try {
             double v = amount(amt.getText());
-            if (v > bal + 0.005) throw new Exception("The amount exceeds the balance (" + Theme.php(bal) + ").");
             String method = (String) m.getSelectedItem();
             if (method.equals("GCASH")) {
                 if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
@@ -607,6 +637,7 @@ void borrowerForm(int id, Object[] row) {
         if (id < 0) { msg("Please select a loan from the table."); return; }
         String m = Reminder.draft(id);
         if (m == null) { msg("This loan is already fully paid."); return; }
+        try { Dao.log("EXPORT", "Loan #" + id, "Copied the reminder message"); } catch (RuntimeException e) { err(e); return; }
         Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new java.awt.datatransfer.StringSelection(m), null);
         JTextArea ta = new JTextArea(m, 5, 40);
         ta.setLineWrap(true);
@@ -627,7 +658,9 @@ void borrowerForm(int id, Object[] row) {
             Object[] options = {"Delete Payment", "Cancel"};
             if (JOptionPane.showOptionDialog(this, box, "Delete Payment", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
                     null, options, options[1]) != 0) return;
-            Dao.deletePayment(((Number) all.get(pick.getSelectedIndex())[0]).intValue());
+            String why = reason("Delete Payment", "Delete " + pick.getSelectedItem() + "?");
+            if (why == null) return;
+            Dao.deletePayment(((Number) all.get(pick.getSelectedIndex())[0]).intValue(), why);
             refreshAll();
         } catch (RuntimeException e) { err(e); }
     }
