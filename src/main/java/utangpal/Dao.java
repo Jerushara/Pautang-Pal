@@ -92,6 +92,48 @@ public class Dao {
     public static List<Object[]> auditLog() {
         return rows("SELECT id,created_at,username,action,details FROM audit_log ORDER BY id DESC LIMIT 2000");
     }
+    private static final java.util.regex.Pattern PHP = java.util.regex.Pattern.compile("PHP ([\\d,]+\\.\\d\\d)");
+    /**
+     * Money movements, newest first: row no., date and time, type, amount, recorded by, details.
+     * The audit log covers everything since it was introduced; records older than its first entry come from their own tables.
+     */
+    // shortcut: loads and searches only the newest 2000 entries, page through them if older ones are needed
+    public static List<Object[]> transactions() {
+        String since = "(SELECT MIN(created_at) FROM audit_log)", at = "'%Y-%m-%d %H:%i'";
+        List<Object[]> out = rows("SELECT id,DATE_FORMAT(created_at," + at + ") AS happened,CASE action " +
+                "WHEN 'ADD FUND SOURCE' THEN 'Fund source added' WHEN 'ADD FUNDS' THEN 'Funds added' " +
+                "WHEN 'DELETE FUND SOURCE' THEN 'Fund source deleted' WHEN 'NEW LOAN' THEN 'Loan released' " +
+                "WHEN 'RECORD PAYMENT' THEN 'Payment' WHEN 'DELETE PAYMENT' THEN 'Payment deleted' ELSE 'Event expense' END," +
+                "NULL AS amount,username,details FROM audit_log WHERE action IN " +
+                "('ADD FUND SOURCE','ADD FUNDS','DELETE FUND SOURCE','NEW LOAN','RECORD PAYMENT','DELETE PAYMENT','EVENT EXPENSE') " +
+                "UNION ALL SELECT 0,DATE_FORMAT(p.paid_at," + at + "),'Payment',p.amount,p.recorded_by," +
+                "CONCAT(p.method,IF(IFNULL(p.reference,'')='','',CONCAT(' ref ',p.reference)),' for loan #',l.id,' of ',b.full_name,IF(p.verified,'',', not verified')) " +
+                "FROM payments p JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id WHERE p.paid_at<" + since +
+                " UNION ALL SELECT 0,IF(l.created_at IS NULL,DATE_FORMAT(l.date_lent,'%Y-%m-%d'),DATE_FORMAT(l.created_at," + at + "))," +
+                "'Loan released',l.amount,NULL,CONCAT(b.full_name,' from ',f.name,', due ',l.due_date) " +
+                "FROM loans l JOIN borrowers b ON b.id=l.borrower_id JOIN fund_sources f ON f.id=l.fund_id " +
+                "WHERE l.created_at IS NULL OR l.created_at<" + since +
+                " UNION ALL SELECT 0,DATE_FORMAT(e.created_at," + at + "),'Event expense',e.amount,e.recorded_by," +
+                "CONCAT(e.event_name,', dated ',e.expense_date) FROM fund_expenses e WHERE e.created_at<" + since +
+                // An old fund's total also holds money added later, which has its own entry above.
+                " UNION ALL SELECT 0,DATE_FORMAT(f.created_at," + at + "),'Fund source added',f.total_amount-IFNULL((" +
+                "SELECT SUM(CAST(REPLACE(SUBSTRING_INDEX(SUBSTRING(a.details,5),' ',1),',','') AS DECIMAL(12,2))) FROM audit_log a " +
+                "WHERE a.action='ADD FUNDS' AND SUBSTRING(a.details,LOCATE(' to ',a.details)+4)=f.name),0),NULL,f.name " +
+                "FROM fund_sources f WHERE f.created_at<" + since +
+                " ORDER BY happened DESC,id DESC LIMIT 2000");
+        int no = out.size();
+        for (Object[] r : out) {
+            r[0] = no--;
+            if (r[3] != null) continue;
+            // Every audited amount is written "PHP 1,234.00"; a new fund's name comes before its amount.
+            java.util.regex.Matcher m = PHP.matcher(r[5].toString());
+            while (m.find()) {
+                r[3] = new BigDecimal(m.group(1).replace(",", ""));
+                if (!"Fund source added".equals(r[2])) break;
+            }
+        }
+        return out;
+    }
     private static String loanLabel(int loanId) {
         List<Object[]> r = loanInfo(loanId);
         return "loan #" + loanId + (r.isEmpty() ? "" : " of " + r.get(0)[0]);
@@ -769,7 +811,7 @@ public class Dao {
                     "JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id ORDER BY p.id DESC");
     }
     public static void addPayment(int loanId, double amt, String method, String ref, boolean verified, String by) {
-        audited(by, "RECORD PAYMENT", Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId),
+        audited(by, "RECORD PAYMENT", Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId) + (verified ? "" : ", not verified"),
                 "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by) VALUES(?,?,?,?,?,?)", loanId, amt, method, ref, verified, by);
     }
     public static void deletePayment(int id) {

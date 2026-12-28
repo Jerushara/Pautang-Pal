@@ -40,6 +40,13 @@ public class DaoSelfCheck {
         check(audit(0).contains("RECORD PAYMENT") && audit(0).contains(name), "payment is audited");
         Dao.deletePayment(id(Dao.payments().get(0)));
         check(audit(0).contains("DELETE PAYMENT") && audit(0).contains("200.00"), "payment deletion is audited");
+        Dao.addToFund(fund, 1234.5);
+        Dao.recordFundExpense("Event" + tag, "", 50, java.sql.Date.valueOf(LocalDate.now()), Dao.actor);
+        String[] types = {"Event expense", "Funds added", "Payment deleted", "Payment", "Loan released", "Fund source added"};
+        double[] amounts = {50, 1234.5, 200, 200, 1000, 5000};
+        List<Object[]> log = Dao.transactions();
+        for (int i = 0; i < types.length; i++)
+            check(types[i].equals(log.get(i)[2]) && ((Number) log.get(i)[3]).doubleValue() == amounts[i], "transaction log: " + types[i]);
         check(!Dao.login("admin", "wrong") && audit(0).contains("FAILED LOG IN"), "failed login is audited");
         System.out.println("All checks passed.");
     }
