@@ -11,14 +11,18 @@ import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.RenderingHints;
+import java.awt.event.ActionEvent;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import javax.swing.AbstractAction;
+import javax.swing.Action;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -50,6 +54,7 @@ public class DataPage extends JPanel {
         Color on = new Color(0x047857), off = new Color(0x6B7280), bad = new Color(0xDC2626), warn = new Color(0xB45309);
         PILLS.put("ACTIVE", on);
         PILLS.put("SENT", on);
+        PILLS.put("SUCCESS", on);
         PILLS.put("YES", on);
         PILLS.put("PAID", off);
         PILLS.put("OVERDUE", bad);
@@ -147,6 +152,18 @@ public class DataPage extends JPanel {
         t.setDefaultRenderer(Object.class, new Cells());
         t.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && !busy && onSelect != null) onSelect.run();
+        });
+
+        // Ctrl+C takes records out of the app, so it is logged.
+        Action copy = t.getActionMap().get("copy");
+        t.getActionMap().put("copy", new AbstractAction() {
+            public void actionPerformed(ActionEvent e) {
+                if (t.getSelectedRowCount() == 0) return;
+                List<String> ids = new ArrayList<>();
+                for (int r : t.getSelectedRows()) ids.add("#" + m.getValueAt(t.convertRowIndexToModel(r), 0));
+                Dao.log("EXPORT", title, "Copied " + ids.size() + (ids.size() == 1 ? " row: " : " rows: ") + String.join(", ", ids));
+                copy.actionPerformed(e);
+            }
         });
 
         JScrollPane sp = new JScrollPane(t);
@@ -307,7 +324,7 @@ public class DataPage extends JPanel {
             int w = t.getTableHeader().getDefaultRenderer()
                     .getTableCellRendererComponent(t, col.getHeaderValue() + "  \u25BC", false, false, -1, c).getPreferredSize().width;
             for (int r = 0; r < t.getRowCount(); r++) w = Math.max(w, t.prepareRenderer(t.getCellRenderer(r, c), r, c).getPreferredSize().width);
-            w = Math.min(w + 4, 700);   // the tooltip shows the rest of very long text
+            w = Math.min(w + 4, 420);   // the tooltip shows the rest of very long text
             col.setPreferredWidth(w);
             total += w;
         }

@@ -127,10 +127,19 @@ CREATE TABLE audit_log (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   username VARCHAR(50) NOT NULL,
   action VARCHAR(40) NOT NULL,
-  details VARCHAR(500) NOT NULL DEFAULT ''
+  details VARCHAR(500) NOT NULL DEFAULT '',
+  user_id INT NULL,
+  role VARCHAR(20) NULL,
+  record_ref VARCHAR(60) NOT NULL DEFAULT '',
+  old_values VARCHAR(500) NOT NULL DEFAULT '',
+  new_values VARCHAR(500) NOT NULL DEFAULT '',
+  reason VARCHAR(255) NOT NULL DEFAULT '',
+  ip_address VARCHAR(45) NOT NULL DEFAULT '',
+  device VARCHAR(100) NOT NULL DEFAULT '',
+  result ENUM('SUCCESS','FAILED') NOT NULL DEFAULT 'SUCCESS'
 );
 
--- Balance = principal + all interest charges - all payments. Always recalculated automatically.
+-- Balance = principal + all interest charges - verified payments (pending = not yet verified). Always recalculated automatically.
 CREATE VIEW v_loans AS
 SELECT l.id, l.borrower_id, b.full_name, b.email, l.fund_id, f.name AS fund_name,
   l.amount AS principal, l.monthly_rate, l.date_lent, l.due_date, l.next_interest_date, l.purpose,
@@ -138,13 +147,14 @@ SELECT l.id, l.borrower_id, b.full_name, b.email, l.fund_id, f.name AS fund_name
   l.amount+IFNULL(i.interest,0) AS total,
   IFNULL(p.paid,0) AS paid,
   l.amount+IFNULL(i.interest,0)-IFNULL(p.paid,0) AS balance,
+  IFNULL(p.pending,0) AS pending,
   CASE WHEN l.amount+IFNULL(i.interest,0)-IFNULL(p.paid,0)<=0 THEN 'PAID'
        WHEN l.due_date<CURDATE() THEN 'OVERDUE' ELSE 'ACTIVE' END AS status
 FROM loans l
 JOIN borrowers b ON b.id=l.borrower_id
 JOIN fund_sources f ON f.id=l.fund_id
 LEFT JOIN (SELECT loan_id, SUM(amount) interest FROM interest_charges GROUP BY loan_id) i ON i.loan_id=l.id
-LEFT JOIN (SELECT loan_id, SUM(amount) paid FROM payments GROUP BY loan_id) p ON p.loan_id=l.id;
+LEFT JOIN (SELECT loan_id, SUM(IF(verified,amount,0)) paid, SUM(IF(verified,0,amount)) pending FROM payments GROUP BY loan_id) p ON p.loan_id=l.id;
 
 -- Default logins: admin / admin123 (officer) and treasurer / treasurer123  (usba!)
 INSERT INTO users(username,password_hash,full_name,role) VALUES
