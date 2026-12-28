@@ -169,7 +169,7 @@ public class LoginFrame extends JFrame {
                 Dao.LoginResult result = Dao.loginWithCooldown(user.getText().trim(), new String(pass.getPassword()));
                 if (result.status() == Dao.LoginStatus.SUCCESS) {
                     dispose();
-                    new MainFrame(user.getText().trim()).setVisible(true);
+                    new MainFrame(Dao.actor).setVisible(true);
                 } else if (result.status() == Dao.LoginStatus.LOCKED) {
                     loginFeedback.setText("This account is temporarily locked. Try again in "
                             + formatCooldown(result.retryAfterSeconds()) + ".");
@@ -179,7 +179,13 @@ public class LoginFrame extends JFrame {
                     pass.setText("");
                 }
             } catch (RuntimeException ex) {
-                if (isMissingLoginCooldownSchema(ex)) {
+                if (String.valueOf(ex.getMessage()).contains("Unknown column 'role'")) {
+                    JOptionPane.showMessageDialog(this,
+                            "<html>The database needs the treasurer and audit update.<br>"
+                                    + "Back it up, then in phpMyAdmin run <b>database/add_treasurer_audit.sql</b> once.<br>"
+                                    + "Do not rerun utangpal.sql: it erases all saved data.</html>",
+                            "Database update required", JOptionPane.ERROR_MESSAGE);
+                } else if (isMissingLoginCooldownSchema(ex)) {
                     JOptionPane.showMessageDialog(this,
                             "<html>The database is missing the login cooldown columns.<br>"
                                     + "In phpMyAdmin, run <b>database/add_login_cooldown.sql</b> on the utangpal database.<br>"

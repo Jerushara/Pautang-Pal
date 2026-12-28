@@ -9,6 +9,7 @@ CREATE TABLE users (
   password_hash CHAR(64) NOT NULL,
   full_name VARCHAR(100) NOT NULL,
   email VARCHAR(120),
+  role ENUM('OFFICER','TREASURER') NOT NULL DEFAULT 'OFFICER',
   login_failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
   login_locked_until DATETIME NULL
 );
@@ -82,6 +83,7 @@ CREATE TABLE loans (
   due_date DATE NOT NULL,
   next_interest_date DATE NOT NULL,
   purpose VARCHAR(200),
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (borrower_id) REFERENCES borrowers(id) ON DELETE CASCADE,
   FOREIGN KEY (fund_id) REFERENCES fund_sources(id)
 );
@@ -94,6 +96,7 @@ CREATE TABLE interest_charges (
   rate DECIMAL(5,2) NOT NULL,
   balance_before DECIMAL(10,2) NOT NULL,
   applied_on DATE NOT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (loan_id) REFERENCES loans(id) ON DELETE CASCADE
 );
 
@@ -118,6 +121,15 @@ CREATE TABLE notifications (
   sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Who did what, and when. The app only ever adds rows here.
+CREATE TABLE audit_log (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  username VARCHAR(50) NOT NULL,
+  action VARCHAR(40) NOT NULL,
+  details VARCHAR(500) NOT NULL DEFAULT ''
+);
+
 -- Balance = principal + all interest charges - all payments. Always recalculated automatically.
 CREATE VIEW v_loans AS
 SELECT l.id, l.borrower_id, b.full_name, b.email, l.fund_id, f.name AS fund_name,
@@ -134,5 +146,7 @@ JOIN fund_sources f ON f.id=l.fund_id
 LEFT JOIN (SELECT loan_id, SUM(amount) interest FROM interest_charges GROUP BY loan_id) i ON i.loan_id=l.id
 LEFT JOIN (SELECT loan_id, SUM(amount) paid FROM payments GROUP BY loan_id) p ON p.loan_id=l.id;
 
--- Default login: admin / admin123  (usba!)
-INSERT INTO users(username,password_hash,full_name) VALUES ('admin',SHA2('admin123',256),'Administrator');
+-- Default logins: admin / admin123 (officer) and treasurer / treasurer123  (usba!)
+INSERT INTO users(username,password_hash,full_name,role) VALUES
+  ('admin',SHA2('admin123',256),'Administrator','OFFICER'),
+  ('treasurer',SHA2('treasurer123',256),'Treasurer','TREASURER');

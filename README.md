@@ -4,6 +4,11 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 
 ## Features
 - Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification)
+- Separate treasurer login: the treasurer manages fund sources and event expenses; officers manage borrowers, loans, and notifications. Both see the dashboard, payments, interest log, and audit log
+- Audit Log: who did what and when (logins, borrowers, loans, payments, funds, expenses, interest, password changes)
+- Date and time are recorded for every transaction, and lists show the newest record first
+- Search box and button on every record list
+- No doubles: a borrower whose name or student ID already exists is refused
 - Clickable calendar date pickers for loan due dates and event expense dates
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
 - Event fund expenses: record the event, amount, and date against pooled available funds; spending is automatically allocated across fund sources in ID order and shown in a separate table below Fund Sources
@@ -21,10 +26,12 @@ Matag bulan gikan sa petsa sa utang, ang interest = ang **karon nga unpaid balan
 **Server PC** (naay XAMPP): 
 1. Alamin ang IP: Command Prompt -> `ipconfig` -> IPv4 Address (pananglitan 192.168.1.10).
 2. For a new installation, phpMyAdmin -> SQL tab, run `database/utangpal.sql`.
-   For an existing installation, run the applicable safe migrations, including `database/add_login_cooldown.sql` for login lockouts. Run `database/add_fund_expenses.sql` if enabling pooled event expenses.
+   For an existing installation, run the applicable safe migrations, including `database/add_login_cooldown.sql` for login lockouts. Run `database/add_fund_expenses.sql` if enabling pooled event expenses. Run `database/add_treasurer_audit.sql` once for the treasurer login and audit log (back up first; saved data is kept).
 3. phpMyAdmin -> SQL tab, run:
    `CREATE USER 'officer'@'%' IDENTIFIED BY 'imong_password'; GRANT ALL ON utangpal.* TO 'officer'@'%'; FLUSH PRIVILEGES;`
 4. Windows Firewall -> Inbound Rule -> Port 3306 (TCP) -> Allow.
+
+Default logins are `admin` / `admin123` (officer) and `treasurer` / `treasurer123`. Change both passwords right after the first login. To make another account a treasurer: `UPDATE users SET role='TREASURER' WHERE username='...';`
 
 **Matag officer PC**: sa `config.properties`:
 ```

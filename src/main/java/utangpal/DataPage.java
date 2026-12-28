@@ -11,6 +11,8 @@ import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.RenderingHints;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
@@ -25,14 +27,20 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.JTextField;
+import javax.swing.RowFilter;
 import javax.swing.RowSorter;
 import javax.swing.SortOrder;
 import javax.swing.SwingConstants;
 import javax.swing.border.Border;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
+import javax.swing.table.TableColumn;
+import javax.swing.table.TableRowSorter;
 
 /** A table card (header strip + record count + action buttons) fed by a data supplier. */
 public class DataPage extends JPanel {
@@ -54,6 +62,8 @@ public class DataPage extends JPanel {
     final JTable t;
     final Supplier<List<Object[]>> src;
     final JLabel count = new JLabel();
+    final JTextField search = new JTextField();
+    private final JPanel find = new JPanel(new BorderLayout(8, 0));
     public Runnable onSelect;
     boolean busy;
 
@@ -92,7 +102,7 @@ public class DataPage extends JPanel {
                     g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
                     g2.setColor(Theme.MUTED);
                     g2.setFont(Theme.sans(Font.ITALIC, 14f));
-                    String s = "No records yet";
+                    String s = m.getRowCount() == 0 ? "No records yet" : "No matching records";
                     g2.drawString(s, (getWidth() - g2.getFontMetrics().stringWidth(s)) / 2, Math.max(40, getHeight() / 4));
                     g2.dispose();
                 }
@@ -142,9 +152,30 @@ public class DataPage extends JPanel {
         JScrollPane sp = new JScrollPane(t);
         sp.setBorder(null);
         sp.getViewport().setBackground(Color.WHITE);
+        sp.getViewport().addComponentListener(new ComponentAdapter() {
+            public void componentResized(ComponentEvent e) { fitColumns(); }
+        });
         RoundedPanel card = new RoundedPanel(new BorderLayout(), Color.WHITE, 18);
         card.add(strip, BorderLayout.NORTH);
         card.add(sp, BorderLayout.CENTER);
+
+        // ---- search: button or Enter; emptying the box shows everything again ----
+        search.putClientProperty("JTextField.placeholderText", "Search " + title.toLowerCase().replaceAll(" \\(.*", ""));
+        search.putClientProperty("JTextField.showClearButton", true);
+        search.getAccessibleContext().setAccessibleName("Search " + title);
+        JButton go = Theme.btn("Search", Theme.NAVY);
+        go.addActionListener(e -> applySearch());
+        search.addActionListener(e -> applySearch());
+        search.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { }
+            public void removeUpdate(DocumentEvent e) { if (search.getText().isEmpty()) applySearch(); }
+            public void changedUpdate(DocumentEvent e) { }
+        });
+        find.setOpaque(false);
+        find.setBorder(new EmptyBorder(10, 0, 0, 0));
+        find.add(search, BorderLayout.CENTER);
+        find.add(go, BorderLayout.EAST);
+        strip.add(find, BorderLayout.SOUTH);
 
         add(card, BorderLayout.CENTER);
         refresh();
@@ -174,6 +205,12 @@ public class DataPage extends JPanel {
     /** No outer padding, for pages embedded inside another panel (Dashboard). */
     public DataPage tight() {
         setBorder(new EmptyBorder(0, 0, 0, 0));
+        return this;
+    }
+
+    /** For short lists where a search box would only take up room. */
+    public DataPage noSearch() {
+        find.setVisible(false);
         return this;
     }
 
@@ -214,6 +251,14 @@ public class DataPage extends JPanel {
             wrap.setBorder(cell);
         }
 
+        /** Cell value as the user reads it; the search matches this same text. */
+        static String shown(Object v) {
+            if (v == null) return "";
+            if (v instanceof java.math.BigDecimal) return String.format("%,.2f", v);
+            if (v instanceof java.sql.Timestamp ts) return ts.toLocalDateTime().format(STAMP);
+            return v.toString();
+        }
+
         @Override
         public Component getTableCellRendererComponent(JTable tb, Object v, boolean sel, boolean foc, int r, int c) {
             String s = v == null ? "" : v.toString();
@@ -230,10 +275,48 @@ public class DataPage extends JPanel {
             setBackground(bg);
             setForeground(Theme.INK);
             if (s.isEmpty()) { setText("\u2014"); setForeground(Theme.MUTED); }
-            else if (v instanceof java.math.BigDecimal) setText(String.format("%,.2f", (java.math.BigDecimal) v));
-            else if (v instanceof java.sql.Timestamp) setText(((java.sql.Timestamp) v).toLocalDateTime().format(STAMP));
+            else setText(shown(v));
+            setToolTipText(s.isEmpty() ? null : getText());
             return this;
         }
+    }
+
+    /** Keeps rows that contain every typed word, matching the text as shown in the table. */
+    private void applySearch() {
+        String[] words = search.getText().trim().toLowerCase().split("\\s+");
+        ((TableRowSorter<?>) t.getRowSorter()).setRowFilter(search.getText().isBlank() ? null : new RowFilter<Object, Object>() {
+            public boolean include(Entry<?, ?> row) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i < row.getValueCount(); i++) {   // 0 is the hidden key
+                    String s = Cells.shown(row.getValue(i)).toLowerCase();
+                    sb.append(s).append('\n');
+                    if (row.getValue(i) instanceof java.math.BigDecimal) sb.append(s.replace(",", "")).append('\n');
+                }
+                for (String w : words) if (sb.indexOf(w) < 0) return false;
+                return true;
+            }
+        });
+        showCount();
+    }
+
+    /** Columns are as wide as their text; if they cannot all fit, the table scrolls sideways instead of cutting text off. */
+    private void fitColumns() {
+        int total = 0;
+        for (int c = 0; c < t.getColumnCount(); c++) {
+            TableColumn col = t.getColumnModel().getColumn(c);
+            int w = t.getTableHeader().getDefaultRenderer()
+                    .getTableCellRendererComponent(t, col.getHeaderValue() + "  \u25BC", false, false, -1, c).getPreferredSize().width;
+            for (int r = 0; r < t.getRowCount(); r++) w = Math.max(w, t.prepareRenderer(t.getCellRenderer(r, c), r, c).getPreferredSize().width);
+            w = Math.min(w + 4, 700);   // the tooltip shows the rest of very long text
+            col.setPreferredWidth(w);
+            total += w;
+        }
+        t.setAutoResizeMode(total > t.getParent().getWidth() ? JTable.AUTO_RESIZE_OFF : JTable.AUTO_RESIZE_ALL_COLUMNS);
+    }
+
+    private void showCount() {
+        int all = m.getRowCount(), seen = t.getRowCount();
+        count.setText((seen == all ? "" : seen + " of ") + all + (all == 1 ? " record" : " records"));
     }
 
     public void refresh() {
@@ -242,11 +325,12 @@ public class DataPage extends JPanel {
         try {
             m.setRowCount(0);
             for (Object[] r : src.get()) m.addRow(r);
-            count.setText(m.getRowCount() + (m.getRowCount() == 1 ? " record" : " records"));
+            showCount();
+            fitColumns();
             if (sel >= 0) for (int i = 0; i < m.getRowCount(); i++)
                 if (((Number) m.getValueAt(i, 0)).intValue() == sel) {
                     int v = t.convertRowIndexToView(i);
-                    t.setRowSelectionInterval(v, v);
+                    if (v >= 0) t.setRowSelectionInterval(v, v);   // -1 = hidden by the search
                     break;
                 }
         } finally { busy = false; }
