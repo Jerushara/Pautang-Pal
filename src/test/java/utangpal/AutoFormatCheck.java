@@ -29,6 +29,15 @@ public class AutoFormatCheck {
         AutoFormat.on(name, AutoFormat::name);
         type(name, "dela cruz-ñino McArthur");
         same("Dela Cruz-Ñino McArthur", name.getText());
+
+        same("3B", String.join("", AutoFormat.yearSection("BSIT 3B")));
+        same("4A", String.join("", AutoFormat.yearSection("4a")));
+        if (AutoFormat.yearSection("BSIT")[0] != null || AutoFormat.yearSection("")[0] != null) throw new AssertionError("no year and section to find");
+
+        DataPage page = new DataPage("Sort", new String[]{"ID", "Amount"}, () -> java.util.List.of(new Object[]{1, new java.math.BigDecimal("1000.00")},
+                new Object[]{2, new java.math.BigDecimal("50.00")}, new Object[]{3, null}, new Object[]{4, new java.math.BigDecimal("200.00")}));
+        page.t.getRowSorter().toggleSortOrder(1);
+        same("null 50.00 200.00 1000.00", page.t.getValueAt(0, 0) + " " + page.t.getValueAt(1, 0) + " " + page.t.getValueAt(2, 0) + " " + page.t.getValueAt(3, 0));
         System.out.println("All checks passed.");
     }
 

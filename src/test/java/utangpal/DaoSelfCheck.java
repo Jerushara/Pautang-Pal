@@ -59,6 +59,11 @@ public class DaoSelfCheck {
         approvals(first, due, tag);
         check(!Dao.login("admin", "wrong") && audit(0).contains("Wrong password"), "failed login is audited");
         check(!Dao.login("hunter2-" + tag, "x") && audit(0).contains("(unknown account)") && !audit(0).contains("hunter2"), "unknown username is not stored");
+        String[] answers = {"1", "2", "3"};
+        Dao.saveRecoverySettings("admin", "admin123", "", new String[]{"a", "b", "c"}, answers);
+        for (int i = 0; i < 5; i++) Dao.login("admin", "wrong");
+        check(Dao.loginWithCooldown("admin", "admin123").status() == Dao.LoginStatus.LOCKED, "five wrong passwords lock the account");
+        check(Dao.resetPasswordWithRecovery("admin", answers, "admin123") && Dao.login("admin", "admin123"), "recovery questions end the lockout");
         System.out.println("All checks passed.");
     }
 

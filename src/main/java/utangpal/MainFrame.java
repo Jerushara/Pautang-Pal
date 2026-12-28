@@ -415,12 +415,9 @@ void borrowerForm(int id, Object[] row) {
             else first.setText(rest);
         } else first.setText(full);   // old record saved before this change
     }
-    // split "3B" into year + section
-    String ys = row[3] == null ? "" : row[3].toString().trim().toUpperCase();
-    if (ys.length() >= 2) {
-        yr.setSelectedItem(String.valueOf(ys.charAt(0)));
-        sec.setSelectedItem(String.valueOf(ys.charAt(ys.length() - 1)));
-    }
+    String oldYs = row[3] == null ? "" : row[3].toString();
+    String[] ys = AutoFormat.yearSection(oldYs);
+    if (id >= 0) { yr.setSelectedItem(ys[0]); sec.setSelectedItem(ys[1]); }   // left empty if the saved text has none
 
     String oldNo = no.getText().trim();
     no.putClientProperty("JTextField.placeholderText", "2024-33424");
@@ -444,7 +441,11 @@ void borrowerForm(int id, Object[] row) {
 
             String name = last.getText().trim() + ", " + first.getText().trim()
                     + (m.isEmpty() ? "" : " " + m + ".");
-            String ysec = yr.getSelectedItem() + "" + sec.getSelectedItem();
+            Object y = yr.getSelectedItem(), s = sec.getSelectedItem();
+            // Text saved in an older format ("BSIT 3B") stays as it is unless the year or section is changed.
+            boolean sameYs = id >= 0 && java.util.Objects.equals(y, ys[0]) && java.util.Objects.equals(s, ys[1]);
+            if (!sameYs && (y == null || s == null)) throw new Exception("Choose both the year and the section.");
+            String ysec = sameYs ? oldYs : y + "" + s;
 
             if (id < 0) Dao.addBorrower(sno, name, ysec, em.getText().trim());
             else {
@@ -605,8 +606,8 @@ void borrowerForm(int id, Object[] row) {
             public void changedUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
         });
         if (!form(id < 0 ? "Record Event Expense" : "Edit Event Expense",
-                new String[]{"Event name", "Description", "Amount (PHP)", "Balance preview", "Date"},
-                event, description, amt, preview, date)) return;
+                new String[]{"Event name", "Description", "Amount (PHP)", "Available funds", "Left after this", "Date"},
+                event, description, amt, new JLabel(Theme.peso(available)), preview, date)) return;
         try {
             String name = event.getText().trim(), desc = description.getText().trim();
             double a = amount(amt.getText());
@@ -623,20 +624,12 @@ void borrowerForm(int id, Object[] row) {
 
     private static void updateExpensePreview(JLabel preview, String input, BigDecimal available) {
         String normalized = input.trim().replace(",", "");
-        String availableText = Theme.peso(available);
         if (!normalized.matches("\\d+(\\.\\d{1,2})?") || new BigDecimal(normalized).signum() <= 0) {
-            preview.setText("<html>Available funds: <b>" + availableText
-                    + "</b><br>Enter an amount to preview remaining funds.</html>");
+            preview.setText("Enter an amount");
             return;
         }
         BigDecimal remaining = available.subtract(new BigDecimal(normalized));
-        if (remaining.signum() < 0) {
-            preview.setText("<html>Available funds: <b>" + availableText
-                    + "</b><br>Insufficient funds. Short by <b>" + Theme.peso(remaining.abs()) + "</b>.</html>");
-        } else {
-            preview.setText("<html>Available funds: <b>" + availableText
-                    + "</b><br>Your remaining funds will be <b>" + Theme.peso(remaining) + "</b> after.</html>");
-        }
+        preview.setText(remaining.signum() < 0 ? "Short by " + Theme.peso(remaining.abs()) : Theme.peso(remaining));
     }
 
     // ---------------- Loans ----------------

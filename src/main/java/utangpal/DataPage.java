@@ -118,6 +118,10 @@ public class DataPage extends JPanel {
         t.setFont(Theme.sans(Font.PLAIN, 14f));
         t.setRowHeight(46);
         t.setAutoCreateRowSorter(true);
+        // Without this, amounts sort as text: 1,000 before 200 before 50.
+        java.text.Collator text = java.text.Collator.getInstance();
+        for (int i = 0; i < cols.length; i++) ((TableRowSorter<?>) t.getRowSorter()).setComparator(i, (a, b) ->
+                a instanceof Number x && b instanceof Number y ? Double.compare(x.doubleValue(), y.doubleValue()) : text.compare(a.toString(), b.toString()));
         t.setShowGrid(false);
         t.setIntercellSpacing(new Dimension(0, 0));
         t.setFillsViewportHeight(true);
