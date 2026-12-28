@@ -60,6 +60,8 @@ public class DataPage extends JPanel {
         PILLS.put("OVERDUE", bad);
         PILLS.put("FAILED", bad);
         PILLS.put("PENDING", warn);
+        PILLS.put("APPROVED", on);
+        PILLS.put("REJECTED", bad);
         PILLS.put("NO", warn);
     }
 
@@ -272,6 +274,7 @@ public class DataPage extends JPanel {
         static String shown(Object v) {
             if (v == null) return "";
             if (v instanceof java.math.BigDecimal) return String.format("%,.2f", v);
+            if (v instanceof java.time.LocalDateTime dt) return dt.format(STAMP);
             if (v instanceof java.sql.Timestamp ts) return ts.toLocalDateTime().format(STAMP);
             return v.toString();
         }

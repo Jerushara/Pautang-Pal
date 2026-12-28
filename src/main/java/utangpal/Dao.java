@@ -14,10 +14,8 @@ import java.text.Normalizer;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -36,6 +34,11 @@ public class Dao {
     /** Signed-in account, set by a successful login. */
     static String actor = "";
     static boolean treasurer;
+    /** Officer account. Everyone else, the treasurer included, submits loans and payments for approval. */
+    static boolean admin;
+    private static void adminOnly() {
+        if (!admin) throw new IllegalStateException("Only the admin can do this.");
+    }
 
     public static List<Object[]> rows(String sql, Object... a) {
         try (Connection c = Db.get(); PreparedStatement ps = c.prepareStatement(sql)) {
@@ -188,8 +191,8 @@ public class Dao {
                 "CONCAT(p.method,IF(IFNULL(p.reference,'')='','',CONCAT(' ref ',p.reference)),' for loan #',l.id,' of ',b.full_name,IF(p.verified,'',', not verified')) " +
                 "FROM payments p JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id WHERE p.paid_at<" + since +
                 " UNION ALL SELECT 0,IF(l.created_at IS NULL,DATE_FORMAT(l.date_lent,'%Y-%m-%d'),DATE_FORMAT(l.created_at," + at + "))," +
-                "'Loan released',l.amount,NULL,CONCAT(b.full_name,' from ',f.name,', due ',l.due_date) " +
-                "FROM loans l JOIN borrowers b ON b.id=l.borrower_id JOIN fund_sources f ON f.id=l.fund_id " +
+                "'Loan released',l.amount,NULL,CONCAT(b.full_name,', due ',l.due_date) " +
+                "FROM loans l JOIN borrowers b ON b.id=l.borrower_id " +
                 "WHERE l.created_at IS NULL OR l.created_at<" + since +
                 " UNION ALL SELECT 0,DATE_FORMAT(e.created_at," + at + "),'Event expense',e.amount,e.recorded_by," +
                 "CONCAT(e.event_name,', dated ',e.expense_date) FROM fund_expenses e WHERE e.created_at<" + since +
@@ -237,10 +240,16 @@ public class Dao {
             try {
                 int userId, failedAttempts;
                 String storedHash, storedName;
-                boolean isTreasurer;
+                String role;
                 Timestamp lockedUntil;
                 // Stops here if add_payment_verification.sql was not run: balances would not match the funds.
                 try (Statement st = c.createStatement()) { st.execute("SELECT pending FROM v_loans LIMIT 0"); }
+                try (Statement st = c.createStatement()) { st.execute("SELECT status FROM approval_requests LIMIT 0"); }   // add_staff_approval.sql
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT is_nullable FROM information_schema.columns " +
+                        "WHERE table_schema=DATABASE() AND table_name='loans' AND column_name='fund_id'")) {
+                    // Only the first version of add_staff_approval.sql was run: loans without a fund source would be refused.
+                    if (rs.next() && "NO".equals(rs.getString(1))) throw new SQLException("Funds are not unified");
+                }
                 try (PreparedStatement ps = c.prepareStatement(
                         "SELECT id,password_hash,login_failed_attempts,login_locked_until,username,role " +
                         "FROM users WHERE username=? FOR UPDATE")) {
@@ -256,7 +265,7 @@ public class Dao {
                         failedAttempts = rs.getInt(3);
                         lockedUntil = rs.getTimestamp(4);
                         storedName = rs.getString(5);
-                        isTreasurer = "TREASURER".equals(rs.getString(6));
+                        role = rs.getString(6);
                     }
                 }
 
@@ -279,7 +288,8 @@ public class Dao {
                     audit(c, new Entry(storedName, "LOG IN", "User", ""), true);
                     c.commit();
                     actor = storedName;
-                    treasurer = isTreasurer;
+                    treasurer = "TREASURER".equals(role);
+                    admin = "OFFICER".equals(role);
                     return new LoginResult(LoginStatus.SUCCESS, 0);
                 }
 
@@ -601,6 +611,7 @@ public class Dao {
         saveBorrower(-1, no, name, ys, email, "");
     }
     public static void updateBorrower(int id, String no, String name, String ys, String email, String reason) {
+        adminOnly();
         saveBorrower(id, no, name, ys, email, reason);
     }
     /** Ignores case, spaces and punctuation, so "2021-001" and "2021 001" count as the same. */
@@ -654,6 +665,7 @@ public class Dao {
         return !rows("SELECT id FROM loans WHERE borrower_id=? LIMIT 1", borrowerId).isEmpty();
     }
     public static void deleteBorrower(int id, String reason) {
+        adminOnly();
         List<Object[]> r = rows("SELECT full_name,student_no,course_year,email FROM borrowers WHERE id=?", id);
         if (r.isEmpty()) return;
         String[] was = Arrays.stream(r.get(0)).map(v -> v == null ? "" : v.toString()).toArray(String[]::new);
@@ -667,59 +679,35 @@ public class Dao {
     }
 
     // ---- fund sources ----
-    /** id, name, description, total fund, lent out, collected, available */
+    /** id, name, description, amount. All sources form one pool, so only the pool has an available balance. */
     public static List<Object[]> funds() {
-        return rows("SELECT id,name,description,total_amount,lent,collected," +
-                "(total_amount-lent+collected-event_expenses) AS available FROM (" +
-                "SELECT f.id,f.name,f.description,f.total_amount," +
-                "IFNULL((SELECT SUM(l.amount) FROM loans l WHERE l.fund_id=f.id),0) AS lent," +
-                "IFNULL((SELECT SUM(p.amount) FROM payments p JOIN loans l ON l.id=p.loan_id WHERE l.fund_id=f.id AND p.verified),0) AS collected," +
-                "IFNULL((SELECT SUM(a.amount) FROM fund_expense_allocations a WHERE a.fund_id=f.id),0) AS event_expenses " +
-                "FROM fund_sources f) t ORDER BY id DESC");
+        return rows("SELECT id,name,description,total_amount FROM fund_sources ORDER BY id DESC");
     }
+    private static final String POOL = "SELECT (SELECT IFNULL(SUM(total_amount),0) FROM fund_sources)" +
+            "-(SELECT IFNULL(SUM(amount),0) FROM loans)+(SELECT IFNULL(SUM(amount),0) FROM payments WHERE verified)" +
+            "-(SELECT IFNULL(SUM(amount),0) FROM fund_expenses)";
     public static BigDecimal totalFundAvailable() {
-        BigDecimal total = BigDecimal.ZERO;
-        for (Object[] r : funds()) total = total.add((BigDecimal) r[6]);
-        return total;
+        return (BigDecimal) rows(POOL).get(0)[0];
     }
     public static BigDecimal totalEventExpenses() {
         return (BigDecimal) rows("SELECT IFNULL(SUM(amount),0) FROM fund_expenses").get(0)[0];
     }
-    private static BigDecimal available(Connection c, int fundId) throws SQLException {
-        String sql = "SELECT f.total_amount " +
-                "- IFNULL((SELECT SUM(l.amount) FROM loans l WHERE l.fund_id=f.id),0) " +
-                "+ IFNULL((SELECT SUM(p.amount) FROM payments p JOIN loans l ON l.id=p.loan_id WHERE l.fund_id=f.id AND p.verified),0) " +
-                "- IFNULL((SELECT SUM(a.amount) FROM fund_expense_allocations a WHERE a.fund_id=f.id),0) " +
-                "FROM fund_sources f WHERE f.id=?";
-        try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setInt(1, fundId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) throw new SQLException("Fund source not found.");
-                return rs.getBigDecimal(1);
-            }
+    private static BigDecimal pool(Connection c) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(POOL)) {
+            rs.next();
+            return rs.getBigDecimal(1);
         }
     }
-    /** Returns the current available balance while locking this fund for a spending transaction. */
-    private static BigDecimal lockAndGetAvailable(Connection c, int fundId) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM fund_sources WHERE id=? FOR UPDATE")) {
-            ps.setInt(1, fundId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) throw new SQLException("Fund source not found.");
-            }
-        }
-        return available(c, fundId);
+    /** Available money, with the funds locked so two PCs cannot spend it at the same moment. */
+    private static BigDecimal lockPool(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) { st.executeQuery("SELECT id FROM fund_sources ORDER BY id FOR UPDATE").close(); }
+        return pool(c);
     }
-    /** Locks sources in ID order so pooled expenses and loans use a consistent balance. */
-    private static Map<Integer, BigDecimal> lockAllFundBalances(Connection c) throws SQLException {
-        Map<Integer, BigDecimal> balances = new LinkedHashMap<>();
-        try (PreparedStatement ps = c.prepareStatement("SELECT id FROM fund_sources ORDER BY id FOR UPDATE");
-                ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) balances.put(rs.getInt(1), BigDecimal.ZERO);
-        }
-        for (Integer fundId : balances.keySet()) {
-            balances.put(fundId, available(c, fundId));
-        }
-        return balances;
+    /** Refuses a change that leaves the pool short. before = balance from lockPool. */
+    private static void checkPool(Connection c, BigDecimal before) throws SQLException {
+        BigDecimal now = pool(c);
+        if (now.signum() < 0 && now.compareTo(before) < 0)
+            throw new IllegalArgumentException("Insufficient funds: the available funds would be short by " + Theme.php(now.negate()) + ".");
     }
     public static void addFund(String name, String desc, double amount) {
         audited(new Entry(actor, "ADD FUND SOURCE", "Fund source #", name + ", " + Theme.php(amount)).changed("", "Amount: " + Theme.php(amount)),
@@ -737,32 +725,29 @@ public class Dao {
     }
     public static void deleteFund(int id, String reason) {
         List<Object[]> r = rows("SELECT total_amount FROM fund_sources WHERE id=?", id);
-        audited(new Entry(actor, "DELETE FUND SOURCE", "Fund source #" + id, fundName(id))
-                        .changed(r.isEmpty() ? "" : "Amount: " + Theme.php(r.get(0)[0]), "").because(reason),
-                "DELETE FROM fund_sources WHERE id=?", id);
+        Entry e = new Entry(actor, "DELETE FUND SOURCE", "Fund source #" + id, fundName(id))
+                .changed(r.isEmpty() ? "" : "Amount: " + Theme.php(r.get(0)[0]), "").because(reason);
+        tx(e, c -> {
+            BigDecimal before = lockPool(c);
+            if (exec(c, "DELETE FROM fund_sources WHERE id=?", id) == 0) return null;
+            checkPool(c, before);
+            audit(c, e, true);
+            return null;
+        });
     }
     /** Replaces a mistyped total. Refused if loans and expenses already use more than the new amount. */
     public static void correctFund(int id, double amount, String reason) {
         String name = fundName(id);
         Entry e = new Entry(actor, "CORRECT FUND AMOUNT", "Fund source #" + id, name + ", now " + Theme.php(amount)).because(reason);
         tx(e, c -> {
-            Map<Integer, BigDecimal> funds = lockAllFundBalances(c);
-            BigDecimal before = decimal(c, "SELECT total_amount FROM fund_sources WHERE id=?", id);
+            BigDecimal pool = lockPool(c), before = decimal(c, "SELECT total_amount FROM fund_sources WHERE id=?", id);
             if (before.compareTo(BigDecimal.valueOf(amount)) == 0) throw new IllegalArgumentException("Nothing was changed.");
             exec(c, "UPDATE fund_sources SET total_amount=? WHERE id=?", amount, id);
-            checkFunds(c, funds);
+            checkPool(c, pool);
             audit(c, new Entry(actor, e.action, e.record, e.details + " (was " + Theme.php(before) + ")")
                     .changed("Amount: " + Theme.php(before), "Amount: " + Theme.php(amount)).because(reason), true);
             return null;
         });
-    }
-    /** Refuses a correction that takes more from a fund than it has. before = balances from lockAllFundBalances. */
-    private static void checkFunds(Connection c, Map<Integer, BigDecimal> before) throws SQLException {
-        for (Map.Entry<Integer, BigDecimal> f : before.entrySet()) {
-            BigDecimal now = available(c, f.getKey());
-            if (now.signum() < 0 && now.compareTo(f.getValue()) < 0)
-                throw new IllegalArgumentException("Insufficient funds: " + fundName(f.getKey()) + " would be short by " + Theme.php(now.negate()) + ".");
-        }
     }
     private static BigDecimal decimal(Connection c, String sql, int id) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -781,12 +766,7 @@ public class Dao {
         return r.isEmpty() ? "fund #" + id : r.get(0)[0].toString();
     }
     public static List<Object[]> fundExpenses() {
-        return rows("SELECT e.id,e.event_name,e.description,e.amount,e.expense_date," +
-                "IFNULL(a.allocations,'Pooled funds'),e.recorded_by,e.created_at " +
-                "FROM fund_expenses e LEFT JOIN (" +
-                "SELECT x.expense_id,GROUP_CONCAT(CONCAT(f.name,': PHP ',FORMAT(x.amount,2)) ORDER BY f.id SEPARATOR '; ') AS allocations " +
-                "FROM fund_expense_allocations x JOIN fund_sources f ON f.id=x.fund_id GROUP BY x.expense_id" +
-                ") a ON a.expense_id=e.id ORDER BY e.id DESC");
+        return rows("SELECT id,event_name,description,amount,expense_date,recorded_by,created_at FROM fund_expenses ORDER BY id DESC");
     }
     public static void recordFundExpense(String eventName, String description, double amount,
             java.sql.Date expenseDate, String recordedBy) {
@@ -796,48 +776,15 @@ public class Dao {
         Entry entry = new Entry(recordedBy, "EVENT EXPENSE", "Event expense #",
                 eventName.trim() + ", " + Theme.php(amount) + ", dated " + expenseDate);
         tx(entry, c -> {
-            Map<Integer, BigDecimal> balances = lockAllFundBalances(c);
-            BigDecimal available = balances.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-            BigDecimal remaining = BigDecimal.valueOf(amount);
-            int expenseId;
-            try (PreparedStatement ps = c.prepareStatement(
-                    "INSERT INTO fund_expenses(event_name,description,amount,expense_date,recorded_by) VALUES(?,?,?,?,?)",
-                    Statement.RETURN_GENERATED_KEYS)) {
-                ps.setString(1, eventName.trim());
-                ps.setString(2, description == null || description.isBlank() ? null : description.trim());
-                ps.setDouble(3, amount);
-                ps.setDate(4, expenseDate);
-                ps.setString(5, recordedBy);
-                ps.executeUpdate();
-                try (ResultSet keys = ps.getGeneratedKeys()) {
-                    if (!keys.next()) throw new SQLException("Could not retrieve the new expense ID.");
-                    expenseId = keys.getInt(1);
-                }
-            }
-            allocate(c, expenseId, remaining, balances);
-            BigDecimal left = available.subtract(BigDecimal.valueOf(amount));
-            audit(c, new Entry(recordedBy, entry.action, entry.record + expenseId, entry.details)
-                    .changed("Available funds: " + Theme.php(available), "Available funds: " + Theme.php(left)), true);
+            BigDecimal available = lockPool(c), left = available.subtract(BigDecimal.valueOf(amount));
+            if (left.signum() < 0) throw new IllegalArgumentException("Insufficient funds. Available: " + Theme.php(available));
+            exec(c, "INSERT INTO fund_expenses(event_name,description,amount,expense_date,recorded_by) VALUES(?,?,?,?,?)",
+                    eventName.trim(), description == null || description.isBlank() ? null : description.trim(), amount, expenseDate, recordedBy);
+            audit(c, entry.changed("Available funds: " + Theme.php(available), "Available funds: " + Theme.php(left)), true);
             return null;
         });
     }
 
-    /** Splits an expense over the funds in ID order. balances = what each fund has without this expense. */
-    private static void allocate(Connection c, int expenseId, BigDecimal remaining, Map<Integer, BigDecimal> balances) throws SQLException {
-        BigDecimal available = balances.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (remaining.compareTo(available) > 0) {
-            throw new IllegalArgumentException("Insufficient funds. Available: PHP "
-                    + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
-        }
-        for (Map.Entry<Integer, BigDecimal> fund : balances.entrySet()) {
-            if (remaining.signum() == 0) break;
-            BigDecimal allocation = fund.getValue().max(BigDecimal.ZERO).min(remaining);
-            if (allocation.signum() == 0) continue;
-            exec(c, "INSERT INTO fund_expense_allocations(expense_id,fund_id,amount) VALUES(?,?,?)", expenseId, fund.getKey(), allocation);
-            remaining = remaining.subtract(allocation);
-        }
-        if (remaining.signum() > 0) throw new SQLException("Could not allocate the full event expense.");
-    }
     private static final String[] EXPENSE = {"Event", "Description", "Amount", "Date"};
     /** The expense's fields as text, locked for a change. */
     private static String[] lockExpense(Connection c, int id) throws SQLException {
@@ -853,26 +800,22 @@ public class Dao {
         if (eventName == null || eventName.isBlank()) throw new IllegalArgumentException("Event name is required.");
         Entry e = new Entry(actor, "EDIT EVENT EXPENSE", "Event expense #" + id, eventName + ", now " + Theme.php(amount)).because(reason);
         tx(e, c -> {
-            lockAllFundBalances(c);
+            BigDecimal pool = lockPool(c);
             String[] was = lockExpense(c, id), now = {eventName, description, Theme.php(amount), expenseDate.toString()};
             String before = describe(EXPENSE, was, now);
             if (before.isEmpty()) throw new IllegalArgumentException("Nothing was changed.");
             exec(c, "UPDATE fund_expenses SET event_name=?,description=?,amount=?,expense_date=? WHERE id=?",
                     eventName, description.isBlank() ? null : description, amount, expenseDate, id);
-            if (!was[2].equals(now[2])) {
-                exec(c, "DELETE FROM fund_expense_allocations WHERE expense_id=?", id);
-                allocate(c, id, BigDecimal.valueOf(amount), lockAllFundBalances(c));
-            }
+            checkPool(c, pool);
             audit(c, new Entry(actor, e.action, e.record, e.details + " (was " + was[2] + ")")
                     .changed(before, describe(EXPENSE, now, was)).because(reason), true);
             return null;
         });
     }
-    /** The money goes back to the funds it came from. */
+    /** The money goes back to the available funds. */
     public static void deleteFundExpense(int id, String reason) {
         Entry e = new Entry(actor, "DELETE EVENT EXPENSE", "Event expense #" + id, "").because(reason);
         tx(e, c -> {
-            lockAllFundBalances(c);
             String[] was = lockExpense(c, id);
             exec(c, "DELETE FROM fund_expenses WHERE id=?", id);
             audit(c, new Entry(actor, e.action, e.record, was[0] + ", " + was[2]).changed(describe(EXPENSE, was, null), "").because(reason), true);
@@ -883,7 +826,7 @@ public class Dao {
     // ---- loans ----
     // Loans saved before times were recorded show only their date.
     private static final String LOANS = "SELECT v.id,DATE_FORMAT(IFNULL(l.created_at,l.date_lent),IF(l.created_at IS NULL,'%Y-%m-%d','%Y-%m-%d %H:%i'))," +
-            "v.full_name,v.fund_name,v.principal,v.interest,v.total,v.paid,v.pending,v.balance,v.due_date,v.next_interest_date,v.status " +
+            "v.full_name,v.principal,v.interest,v.total,v.paid,v.pending,v.balance,v.due_date,v.next_interest_date,v.status " +
             "FROM v_loans v JOIN loans l ON l.id=v.id ";
     public static List<Object[]> loans() {
         return rows(LOANS + "ORDER BY v.id DESC");
@@ -891,75 +834,77 @@ public class Dao {
     public static List<Object[]> loansFor(int borrowerId) {
         return rows(LOANS + "WHERE v.borrower_id=? ORDER BY v.id DESC", borrowerId);
     }
-    public static void addLoan(int borrowerId, int fundId, double amount, String due, String purpose) {
-        List<Object[]> b = rows("SELECT full_name FROM borrowers WHERE id=?", borrowerId);
-        String borrower = b.isEmpty() ? "borrower #" + borrowerId : b.get(0)[0].toString(), fund = fundName(fundId);
-        Entry entry = new Entry(actor, "NEW LOAN", "Loan #", borrower + ", " + Theme.php(amount) + " from " + fund + ", due " + due)
-                .changed("", "Principal: " + Theme.php(amount) + "; Monthly rate: " + MONTHLY_RATE + "%; Due: " + due
-                        + (purpose == null || purpose.isBlank() ? "" : "; Purpose: " + purpose));
+    public static void addLoan(int borrowerId, double amount, String due, String purpose) {
+        adminOnly();
+        Entry entry = loanEntry("NEW LOAN", "Loan #", borrowerId, amount, due, purpose);
         tx(entry, c -> {
-            BigDecimal available = lockAndGetAvailable(c, fundId);
-            if (BigDecimal.valueOf(amount).compareTo(available) > 0) {
-                throw new IllegalArgumentException("Insufficient funds. Available: PHP "
-                        + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
-            }
-            try (PreparedStatement ps = c.prepareStatement(
-                    "INSERT INTO loans(borrower_id,fund_id,amount,monthly_rate,date_lent,due_date,next_interest_date,purpose) " +
-                    "VALUES(?,?,?,?,CURDATE(),?,DATE_ADD(CURDATE(),INTERVAL 1 MONTH),?)")) {
-                ps.setInt(1, borrowerId);
-                ps.setInt(2, fundId);
-                ps.setDouble(3, amount);
-                ps.setDouble(4, MONTHLY_RATE);
-                ps.setDate(5, java.sql.Date.valueOf(due));
-                ps.setString(6, purpose);
-                ps.executeUpdate();
-            }
-            audit(c, entry, true);
+            insertLoan(c, entry, borrowerId, amount, due, purpose, null);
             return null;
         });
     }
-    private static final String[] LOAN = {"Borrower", "Fund source", "Principal", "Due", "Purpose"};
-    /** borrower id, fund id, amount, due date, purpose, date lent */
+    private static Entry loanEntry(String action, String record, int borrowerId, double amount, String due, String purpose) {
+        List<Object[]> b = rows("SELECT full_name FROM borrowers WHERE id=?", borrowerId);
+        String borrower = b.isEmpty() ? "borrower #" + borrowerId : b.get(0)[0].toString();
+        return new Entry(actor, action, record, borrower + ", " + Theme.php(amount) + ", due " + due)
+                .changed("", "Principal: " + Theme.php(amount) + "; Monthly rate: " + MONTHLY_RATE + "%; Due: " + due
+                        + (purpose == null || purpose.isBlank() ? "" : "; Purpose: " + purpose));
+    }
+    /** lentAt = when the money was handed over; null means now. */
+    private static void insertLoan(Connection c, Entry entry, int borrowerId, double amount, String due, String purpose,
+            String lentAt) throws SQLException {
+        BigDecimal available = lockPool(c);
+        if (BigDecimal.valueOf(amount).compareTo(available) > 0) {
+            throw new IllegalArgumentException("Insufficient funds. Available: PHP "
+                    + String.format(java.util.Locale.US, "%,.2f", available.doubleValue()));
+        }
+        exec(c, "INSERT INTO loans(borrower_id,amount,monthly_rate,date_lent,due_date,next_interest_date,purpose,created_at) " +
+                "VALUES(?,?,?,DATE(IFNULL(?,NOW())),?,DATE_ADD(DATE(IFNULL(?,NOW())),INTERVAL 1 MONTH),?,IFNULL(?,NOW()))",
+                borrowerId, amount, MONTHLY_RATE, lentAt, java.sql.Date.valueOf(due), lentAt, purpose, lentAt);
+        audit(c, entry, true);
+    }
+    private static final String[] LOAN = {"Borrower", "Principal", "Due", "Purpose"};
+    /** borrower id, amount, due date, purpose, date lent */
     public static Object[] loan(int id) {
-        List<Object[]> r = rows("SELECT borrower_id,fund_id,amount,due_date,purpose,date_lent FROM loans WHERE id=?", id);
+        List<Object[]> r = rows("SELECT borrower_id,amount,due_date,purpose,date_lent FROM loans WHERE id=?", id);
         if (r.isEmpty()) throw new IllegalArgumentException("This loan no longer exists.");
         return r.get(0);
     }
     /** The loan's fields as text, locked for a change, plus its date lent. */
     private static String[] lockLoan(Connection c, int id) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT b.full_name,f.name,l.amount,l.due_date,l.purpose,l.date_lent FROM loans l " +
-                "JOIN borrowers b ON b.id=l.borrower_id JOIN fund_sources f ON f.id=l.fund_id WHERE l.id=? FOR UPDATE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT b.full_name,l.amount,l.due_date,l.purpose,l.date_lent FROM loans l " +
+                "JOIN borrowers b ON b.id=l.borrower_id WHERE l.id=? FOR UPDATE")) {
             ps.setInt(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new IllegalArgumentException("This loan no longer exists.");
-                return new String[]{rs.getString(1), rs.getString(2), Theme.php(rs.getBigDecimal(3)), rs.getString(4), rs.getString(5), rs.getString(6)};
+                return new String[]{rs.getString(1), Theme.php(rs.getBigDecimal(2)), rs.getString(3), rs.getString(4), rs.getString(5)};
             }
         }
     }
     /** Corrects a mistyped loan. A new amount also recalculates the interest already charged on it. */
-    public static void updateLoan(int id, int borrowerId, int fundId, double amount, String due, String purpose, String reason) {
+    public static void updateLoan(int id, int borrowerId, double amount, String due, String purpose, String reason) {
+        adminOnly();
         List<Object[]> b = rows("SELECT full_name FROM borrowers WHERE id=?", borrowerId);
         if (b.isEmpty()) throw new IllegalArgumentException("This borrower no longer exists.");
-        String borrower = b.get(0)[0].toString(), fund = fundName(fundId);
+        String borrower = b.get(0)[0].toString();
         Entry e = new Entry(actor, "EDIT LOAN", "Loan #" + id, borrower + ", now " + Theme.php(amount)).because(reason);
         tx(e, c -> {
             String[] was = lockLoan(c, id);
-            Map<Integer, BigDecimal> funds = lockAllFundBalances(c);
-            String lent = was[5];
+            BigDecimal pool = lockPool(c);
+            String lent = was[4];
             was = Arrays.copyOf(was, LOAN.length);
-            String[] now = {borrower, fund, Theme.php(amount), due, purpose};
+            String[] now = {borrower, Theme.php(amount), due, purpose};
             String before = describe(LOAN, was, now);
             if (before.isEmpty()) throw new IllegalArgumentException("Nothing was changed.");
             if (due.compareTo(lent) < 0) throw new IllegalArgumentException("The due date is before the date lent (" + lent + ").");
             before += "; " + loanBalance(c, id);
             BigDecimal more = BigDecimal.valueOf(amount).subtract(decimal(c, "SELECT amount FROM loans WHERE id=?", id));
-            exec(c, "UPDATE loans SET borrower_id=?,fund_id=?,amount=?,due_date=?,purpose=? WHERE id=?",
-                    borrowerId, fundId, amount, java.sql.Date.valueOf(due), purpose, id);
+            exec(c, "UPDATE loans SET borrower_id=?,amount=?,due_date=?,purpose=? WHERE id=?",
+                    borrowerId, amount, java.sql.Date.valueOf(due), purpose, id);
             if (more.signum() != 0) recalculateInterest(c, id, more);
             if (decimal(c, "SELECT balance-pending FROM v_loans WHERE id=?", id).signum() < 0)
                 throw new IllegalArgumentException("The payments already recorded are more than the corrected loan.");
-            checkFunds(c, funds);
-            audit(c, new Entry(actor, e.action, e.record, e.details + " (was " + was[2] + ")")
+            checkPool(c, pool);
+            audit(c, new Entry(actor, e.action, e.record, e.details + " (was " + was[1] + ")")
                     .changed(before, describe(LOAN, now, was) + "; " + loanBalance(c, id)).because(reason), true);
             return null;
         });
@@ -980,6 +925,7 @@ public class Dao {
     }
     /** Refused while the loan has payments, so no received money disappears with it. */
     public static void deleteLoan(int id, String reason) {
+        adminOnly();
         Entry e = new Entry(actor, "DELETE LOAN", "Loan #" + id, "").because(reason);
         tx(e, c -> {
             String[] was = Arrays.copyOf(lockLoan(c, id), LOAN.length);
@@ -987,7 +933,7 @@ public class Dao {
                 throw new IllegalArgumentException("Cannot delete: this loan has payments. Edit the loan instead, or delete its payments first.");
             String before = describe(LOAN, was, null) + "; " + loanBalance(c, id);
             exec(c, "DELETE FROM loans WHERE id=?", id);
-            audit(c, new Entry(actor, e.action, e.record, was[0] + ", " + was[2]).changed(before, "").because(reason), true);
+            audit(c, new Entry(actor, e.action, e.record, was[0] + ", " + was[1]).changed(before, "").because(reason), true);
             return null;
         });
     }
@@ -1039,22 +985,37 @@ public class Dao {
                     "JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id ORDER BY p.id DESC");
     }
     public static void addPayment(int loanId, double amt, String method, String ref, boolean verified, String by) {
-        Entry entry = new Entry(by, "RECORD PAYMENT", "Payment #", Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref)
-                + " for " + loanLabel(loanId) + (verified ? "" : ", not verified"));
+        adminOnly();
+        Entry entry = new Entry(by, "RECORD PAYMENT", "Payment #", paymentText(loanId, amt, method, ref) + (verified ? "" : ", not verified"));
         tx(entry, c -> {
-            decimal(c, "SELECT amount FROM loans WHERE id=? FOR UPDATE", loanId);   // one payment per loan at a time, across PCs
-            BigDecimal balance = decimal(c, "SELECT balance FROM v_loans WHERE id=?", loanId);
-            BigDecimal pending = decimal(c, "SELECT pending FROM v_loans WHERE id=?", loanId);
-            if (BigDecimal.valueOf(amt).compareTo(balance.subtract(pending)) > 0)
-                throw new IllegalArgumentException("The amount exceeds the balance (" + Theme.php(balance)
-                        + (pending.signum() > 0 ? ", with " + Theme.php(pending) + " in payments waiting to be verified" : "") + ").");
-            exec(c, "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by) VALUES(?,?,?,?,?,?)", loanId, amt, method, ref, verified, by);
-            audit(c, entry.changed("Loan balance: " + Theme.php(balance), loanBalance(c, loanId)), true);
+            insertPayment(c, entry, loanId, amt, method, ref, verified, by, null);
             return null;
         });
     }
+    private static String paymentText(int loanId, double amt, String method, String ref) {
+        return Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId);
+    }
+    /** paidAt = when the money was received; null means now. */
+    private static void insertPayment(Connection c, Entry entry, int loanId, double amt, String method, String ref, boolean verified,
+            String by, String paidAt) throws SQLException {
+        BigDecimal balance = checkPayment(c, loanId, amt, BigDecimal.ZERO);
+        exec(c, "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by,paid_at) VALUES(?,?,?,?,?,?,IFNULL(?,NOW()))",
+                loanId, amt, method, ref, verified, by, paidAt);
+        audit(c, entry.changed("Loan balance: " + Theme.php(balance), loanBalance(c, loanId)), true);
+    }
+    /** Refuses more than the loan still needs. waiting = other money already received but not counted. Returns the balance. */
+    private static BigDecimal checkPayment(Connection c, int loanId, double amt, BigDecimal waiting) throws SQLException {
+        decimal(c, "SELECT amount FROM loans WHERE id=? FOR UPDATE", loanId);   // one payment per loan at a time, across PCs
+        BigDecimal balance = decimal(c, "SELECT balance FROM v_loans WHERE id=?", loanId);
+        BigDecimal pending = decimal(c, "SELECT pending FROM v_loans WHERE id=?", loanId).add(waiting);
+        if (BigDecimal.valueOf(amt).compareTo(balance.subtract(pending)) > 0)
+            throw new IllegalArgumentException("The amount exceeds the balance (" + Theme.php(balance)
+                    + (pending.signum() > 0 ? ", with " + Theme.php(pending) + " in payments waiting to be verified" : "") + ").");
+        return balance;
+    }
     /** From here on the payment counts: the loan balance goes down and the money is available again. */
     public static void verifyPayment(int id) {
+        adminOnly();
         Entry e = new Entry(actor, "VERIFY PAYMENT", "Payment #" + id, "");
         tx(e, c -> {
             int loanId;
@@ -1077,22 +1038,22 @@ public class Dao {
         });
     }
     public static void deletePayment(int id, String reason) {
+        adminOnly();
         Entry entry = new Entry(actor, "DELETE PAYMENT", "Payment #" + id, "").because(reason);
         tx(entry, c -> {
-            int fundId, loanId;
+            int loanId;
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT l.fund_id,l.id FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.id=? FOR UPDATE")) {
+                    "SELECT l.id FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.id=? FOR UPDATE")) {
                 ps.setInt(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
                         return null;
                     }
-                    fundId = rs.getInt(1);
-                    loanId = rs.getInt(2);
+                    loanId = rs.getInt(1);
                 }
             }
 
-            BigDecimal available = lockAndGetAvailable(c, fundId);
+            BigDecimal available = lockPool(c);
             BigDecimal paymentAmount;
             boolean verified;
             try (PreparedStatement ps = c.prepareStatement("SELECT amount,verified FROM payments WHERE id=?")) {
@@ -1118,6 +1079,106 @@ public class Dao {
                     .changed(before, loanBalance(c, loanId)).because(reason), true);
             return null;
         });
+    }
+
+    // ---- staff requests: loans and payments that count only once the admin approves them ----
+    /** id, submitted, status, type, amount, submitted by, details, decided by, decided at, reason. Staff see only their own. */
+    // shortcut: loads only the newest 2000 (waiting ones first), page through the table if older ones are needed
+    public static List<Object[]> requests() {
+        return rows("SELECT r.id,r.submitted_at,r.status,IF(r.type='LOAN','Loan','Payment'),r.amount,IFNULL(CONCAT(u.full_name,' (',u.username,')'),r.submitted_by)," +
+                "r.details,r.decided_by,r.decided_at,r.reason FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
+                "WHERE ? OR r.submitted_by=? ORDER BY r.status='PENDING' DESC,r.id DESC LIMIT 2000", admin, actor);
+    }
+    /** The receipt photo (JPEG). Opening one is logged, because it shows borrower data. */
+    public static byte[] receipt(int id) {
+        List<Object[]> r = rows("SELECT receipt FROM approval_requests WHERE id=? AND (? OR submitted_by=?)", id, admin, actor);
+        if (r.isEmpty()) throw new IllegalArgumentException("This request no longer exists.");
+        log("VIEW", "Request #" + id, "Opened the receipt");
+        return (byte[]) r.get(0)[0];
+    }
+    private static void needReceipt(byte[] receipt) {
+        if (receipt == null || receipt.length == 0) throw new IllegalArgumentException("A photo of the receipt is required.");
+    }
+    public static void submitLoan(int borrowerId, double amount, String due, String purpose, byte[] receipt) {
+        needReceipt(receipt);
+        Entry e = loanEntry("SUBMIT LOAN", "Request #", borrowerId, amount, due, purpose);
+        tx(e, c -> {
+            BigDecimal available = lockPool(c);
+            BigDecimal waiting = (BigDecimal) rows("SELECT IFNULL(SUM(amount),0) FROM approval_requests WHERE type='LOAN' AND status='PENDING'").get(0)[0];
+            if (BigDecimal.valueOf(amount).compareTo(available.subtract(waiting)) > 0)
+                throw new IllegalArgumentException("Insufficient funds. Available: " + Theme.php(available)
+                        + (waiting.signum() > 0 ? ", with " + Theme.php(waiting) + " in loans waiting for approval" : "") + ".");
+            exec(c, "INSERT INTO approval_requests(type,borrower_id,amount,due_date,purpose,details,receipt,submitted_by) VALUES('LOAN',?,?,?,?,?,?,?)",
+                    borrowerId, amount, java.sql.Date.valueOf(due), purpose, cut(e.details, 500), receipt, actor);
+            audit(c, e, true);
+            return null;
+        });
+    }
+    public static void submitPayment(int loanId, double amt, String method, String ref, byte[] receipt) {
+        needReceipt(receipt);
+        Entry e = new Entry(actor, "SUBMIT PAYMENT", "Request #", paymentText(loanId, amt, method, ref));
+        tx(e, c -> {
+            decimal(c, "SELECT amount FROM loans WHERE id=? FOR UPDATE", loanId);
+            checkPayment(c, loanId, amt, decimal(c, "SELECT IFNULL(SUM(amount),0) FROM approval_requests WHERE type='PAYMENT' AND status='PENDING' AND loan_id=?", loanId));
+            exec(c, "INSERT INTO approval_requests(type,loan_id,amount,method,reference,details,receipt,submitted_by) VALUES('PAYMENT',?,?,?,?,?,?,?)",
+                    loanId, amt, method, ref, cut(e.details, 500), receipt, actor);
+            audit(c, e, true);
+            return null;
+        });
+    }
+    /** Releases the loan or counts the payment, dated when the staff member submitted it. */
+    public static void approveRequest(int id) { decide(id, true, ""); }
+    public static void rejectRequest(int id, String reason) {
+        if (reason == null || reason.isBlank()) throw new IllegalArgumentException("A reason is required.");
+        decide(id, false, reason);
+    }
+    private static void decide(int id, boolean approve, String reason) {
+        adminOnly();
+        Entry e = new Entry(actor, approve ? "APPROVE REQUEST" : "REJECT REQUEST", "Request #" + id, "").because(reason);
+        tx(e, c -> {
+            String details;
+            try (PreparedStatement ps = c.prepareStatement("SELECT type,borrower_id,loan_id,amount,due_date,purpose,method,reference," +
+                    "details,status,submitted_by,DATE_FORMAT(submitted_at,'%Y-%m-%d %H:%i:%s') FROM approval_requests WHERE id=? FOR UPDATE")) {
+                ps.setInt(1, id);
+                try (ResultSet r = ps.executeQuery()) {
+                    if (!r.next()) throw new IllegalArgumentException("This request no longer exists.");
+                    if (!"PENDING".equals(r.getString(10)))
+                        throw new IllegalArgumentException("This request was already " + r.getString(10).toLowerCase(Locale.ROOT) + ".");
+                    details = r.getString(9) + ", submitted by " + r.getString(11);
+                    String by = r.getString(11), at = r.getString(12), from = ", submitted by " + by + " (request #" + id + ")";
+                    double amount = r.getDouble(4);
+                    if (approve && "LOAN".equals(r.getString(1))) {
+                        int borrower = r.getInt(2);
+                        if (borrower == 0) throw new IllegalArgumentException("The borrower was deleted, so this can only be rejected.");
+                        Entry l = loanEntry("NEW LOAN", "Loan #", borrower, amount, r.getString(5), r.getString(6));
+                        insertLoan(c, new Entry(actor, l.action, l.record, l.details + from).changed("", l.after),
+                                borrower, amount, r.getString(5), r.getString(6), at);
+                    } else if (approve) {
+                        int loan = r.getInt(3);
+                        if (loan == 0) throw new IllegalArgumentException("The loan was deleted, so this can only be rejected.");
+                        insertPayment(c, new Entry(actor, "RECORD PAYMENT", "Payment #", paymentText(loan, amount, r.getString(7), r.getString(8)) + from),
+                                loan, amount, r.getString(7), r.getString(8), true, by, at);
+                    }
+                }
+            }
+            exec(c, "UPDATE approval_requests SET status=?,decided_by=?,decided_at=NOW(),reason=? WHERE id=?",
+                    approve ? "APPROVED" : "REJECTED", actor, cut(reason, 255), id);
+            audit(c, new Entry(actor, e.action, e.record, details)
+                    .changed("Status: Pending", "Status: " + (approve ? "Approved" : "Rejected")).because(reason), true);
+            return null;
+        });
+    }
+
+    // ---- staff accounts ----
+    /** name = the person's name or position, such as Vice President. */
+    public static void addStaff(String username, String name, String password) {
+        adminOnly();
+        if (!username.matches("\\S{3,50}")) throw new IllegalArgumentException("The username must be 3 to 50 characters without spaces.");
+        if (name.isBlank() || name.length() > 100) throw new IllegalArgumentException("Enter a name or position of up to 100 characters.");
+        if (password.length() < 8) throw new IllegalArgumentException("Password must be at least 8 characters.");
+        if (!rows("SELECT id FROM users WHERE username=?", username).isEmpty()) throw new IllegalArgumentException("The username " + username + " is already taken.");
+        audited(new Entry(actor, "ADD STAFF LOGIN", "User #", name + " (" + username + ")").changed("", "Role: STAFF"),
+                "INSERT INTO users(username,password_hash,full_name,role) VALUES(?,?,?,'STAFF')", username, hash(password), name);
     }
 
     // ---- notifications / stats ----
