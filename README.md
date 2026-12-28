@@ -9,6 +9,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - Date and time are recorded for every transaction, and lists show the newest record first
 - Search box and button on every record list
 - No doubles: a borrower whose name or student ID already exists is refused
+- Borrower form: student ID must look like `2024-33424`, middle initial is one letter, and names are capitalized automatically
 - Clickable calendar date pickers for loan due dates and event expense dates
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
 - Event fund expenses: record the event, amount, and date against pooled available funds; spending is automatically allocated across fund sources in ID order and shown in a separate table below Fund Sources
