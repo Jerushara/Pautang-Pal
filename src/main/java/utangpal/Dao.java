@@ -27,6 +27,11 @@ public class Dao {
     public static final double MONTHLY_RATE = 5.0;
     private static final SecureRandom RECOVERY_RANDOM = new SecureRandom();
     private static final int RECOVERY_HASH_ITERATIONS = 120_000;
+    private static final int LOGIN_MAX_FAILURES = 5;
+    private static final int LOGIN_LOCK_MINUTES = 5;
+
+    public enum LoginStatus { SUCCESS, INVALID_CREDENTIALS, LOCKED }
+    public record LoginResult(LoginStatus status, int retryAfterSeconds) {}
 
     public static List<Object[]> rows(String sql, Object... a) {
         try (Connection c = Db.get(); PreparedStatement ps = c.prepareStatement(sql)) {
@@ -60,11 +65,81 @@ public class Dao {
         } catch (java.security.NoSuchAlgorithmException e) { throw new RuntimeException(e); }
     }
     public static boolean login(String u, String p) {
-        return !rows("SELECT id FROM users WHERE username=? AND password_hash=?", u, hash(p)).isEmpty();
+        return loginWithCooldown(u, p).status() == LoginStatus.SUCCESS;
+    }
+
+    public static LoginResult loginWithCooldown(String username, String password) {
+        try (Connection c = Db.get()) {
+            c.setAutoCommit(false);
+            try {
+                int userId, failedAttempts;
+                String storedHash;
+                Timestamp lockedUntil;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT id,password_hash,login_failed_attempts,login_locked_until " +
+                        "FROM users WHERE username=? FOR UPDATE")) {
+                    ps.setString(1, username);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            c.commit();
+                            return new LoginResult(LoginStatus.INVALID_CREDENTIALS, 0);
+                        }
+                        userId = rs.getInt(1);
+                        storedHash = rs.getString(2);
+                        failedAttempts = rs.getInt(3);
+                        lockedUntil = rs.getTimestamp(4);
+                    }
+                }
+
+                LocalDateTime now = LocalDateTime.now();
+                if (lockedUntil != null && lockedUntil.toLocalDateTime().isAfter(now)) {
+                    int secondsLeft = (int) Math.max(1,
+                            (lockedUntil.getTime() - System.currentTimeMillis() + 999) / 1000);
+                    c.commit();
+                    return new LoginResult(LoginStatus.LOCKED, secondsLeft);
+                }
+                if (lockedUntil != null) failedAttempts = 0;
+
+                if (storedHash.equals(hash(password == null ? "" : password))) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "UPDATE users SET login_failed_attempts=0,login_locked_until=NULL WHERE id=?")) {
+                        ps.setInt(1, userId);
+                        ps.executeUpdate();
+                    }
+                    c.commit();
+                    return new LoginResult(LoginStatus.SUCCESS, 0);
+                }
+
+                failedAttempts++;
+                Timestamp nextLock = failedAttempts >= LOGIN_MAX_FAILURES
+                        ? Timestamp.valueOf(now.plusMinutes(LOGIN_LOCK_MINUTES)) : null;
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE users SET login_failed_attempts=?,login_locked_until=? WHERE id=?")) {
+                    ps.setInt(1, Math.min(failedAttempts, LOGIN_MAX_FAILURES));
+                    ps.setTimestamp(2, nextLock);
+                    ps.setInt(3, userId);
+                    ps.executeUpdate();
+                }
+                c.commit();
+                if (nextLock != null) {
+                    return new LoginResult(LoginStatus.LOCKED, LOGIN_LOCK_MINUTES * 60);
+                }
+                return new LoginResult(LoginStatus.INVALID_CREDENTIALS, 0);
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            } catch (RuntimeException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
     }
     /** Returns false if the old password is wrong. */
     public static boolean changePassword(String u, String oldPass, String newPass) {
-        return exec("UPDATE users SET password_hash=? WHERE username=? AND password_hash=?", hash(newPass), u, hash(oldPass)) == 1;
+        return exec("UPDATE users SET password_hash=?,login_failed_attempts=0,login_locked_until=NULL " +
+                "WHERE username=? AND password_hash=?", hash(newPass), u, hash(oldPass)) == 1;
     }
 
     /** Email on file for a username ("" if none or unknown user). */
@@ -88,7 +163,8 @@ public class Dao {
                         userId = rs.getInt(1);
                     }
                 }
-                try (PreparedStatement ps = c.prepareStatement("UPDATE users SET password_hash=? WHERE id=?")) {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE users SET password_hash=?,login_failed_attempts=0,login_locked_until=NULL WHERE id=?")) {
                     ps.setString(1, hash(newPass));
                     ps.setInt(2, userId);
                     ps.executeUpdate();

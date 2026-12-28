@@ -129,6 +129,11 @@ public class LoginFrame extends JFrame {
             right.add(Box.createVerticalStrut(14));
         }
 
+        JLabel loginFeedback = new JLabel(" ");
+        loginFeedback.setFont(Theme.sans(Font.PLAIN, 12f));
+        loginFeedback.setForeground(new Color(0xB91C1C));
+        loginFeedback.setAlignmentX(0f);
+        right.add(loginFeedback);
         
         JButton forgot = new JButton("Forgot password?");
         forgot.putClientProperty("JButton.buttonType", "borderless");
@@ -159,18 +164,54 @@ public class LoginFrame extends JFrame {
         getRootPane().setDefaultButton(go);
 
         go.addActionListener(e -> {
+            loginFeedback.setText(" ");
             try {
-                if (Dao.login(user.getText().trim(), new String(pass.getPassword()))) {
+                Dao.LoginResult result = Dao.loginWithCooldown(user.getText().trim(), new String(pass.getPassword()));
+                if (result.status() == Dao.LoginStatus.SUCCESS) {
                     dispose();
                     new MainFrame(user.getText().trim()).setVisible(true);
-                } else JOptionPane.showMessageDialog(this, "Incorrect username or password.", "Login", JOptionPane.WARNING_MESSAGE);
+                } else if (result.status() == Dao.LoginStatus.LOCKED) {
+                    loginFeedback.setText("This account is temporarily locked. Try again in "
+                            + formatCooldown(result.retryAfterSeconds()) + ".");
+                    pass.setText("");
+                } else {
+                    loginFeedback.setText("Incorrect username or password.");
+                    pass.setText("");
+                }
             } catch (RuntimeException ex) {
-                JOptionPane.showMessageDialog(this, "Database error: " + ex.getMessage() + "\nPlease check that MySQL is running in XAMPP.",
-                        "Error", JOptionPane.ERROR_MESSAGE);
+                if (isMissingLoginCooldownSchema(ex)) {
+                    JOptionPane.showMessageDialog(this,
+                            "<html>The database is missing the login cooldown columns.<br>"
+                                    + "In phpMyAdmin, run <b>database/add_login_cooldown.sql</b> on the utangpal database.<br>"
+                                    + "Do not rerun utangpal.sql on an existing database.</html>",
+                            "Database update required", JOptionPane.ERROR_MESSAGE);
+                } else {
+                    JOptionPane.showMessageDialog(this, "Database error: " + ex.getMessage()
+                                    + "\nPlease check that MySQL is running in XAMPP.",
+                            "Error", JOptionPane.ERROR_MESSAGE);
+                }
             }
         });
         
     }
+
+    private static String formatCooldown(int seconds) {
+        int minutes = (seconds + 59) / 60;
+        if (minutes > 0) return minutes + (minutes == 1 ? " minute" : " minutes");
+        return seconds + (seconds == 1 ? " second" : " seconds");
+    }
+
+    private static boolean isMissingLoginCooldownSchema(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && message.contains("Unknown column")
+                    && (message.contains("login_failed_attempts") || message.contains("login_locked_until"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void forgotPassword(String prefill) {
         Object[] methods = {"Email reset code", "Offline recovery questions", "Cancel"};
         int method = JOptionPane.showOptionDialog(this,

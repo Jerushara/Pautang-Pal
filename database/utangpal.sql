@@ -8,7 +8,9 @@ CREATE TABLE users (
   username VARCHAR(50) UNIQUE NOT NULL,
   password_hash CHAR(64) NOT NULL,
   full_name VARCHAR(100) NOT NULL,
-  email VARCHAR(120)
+  email VARCHAR(120),
+  login_failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  login_locked_until DATETIME NULL
 );
 
 CREATE TABLE user_recovery_questions (

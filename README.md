@@ -4,11 +4,13 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 
 ## Features
 - Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification)
+- Clickable calendar date pickers for loan due dates and event expense dates
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
 - Event fund expenses: record the event, amount, and date against pooled available funds; spending is automatically allocated across fund sources in ID order and shown in a separate table below Fund Sources
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
 - Balance = principal + interest - payments (automatic, instant)
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log
+- Login protection: five consecutive incorrect passwords for an account trigger a five-minute cooldown
 - Forgot-password recovery: emailed reset code or three configured recovery questions (offline, but still requires access to the MySQL database)
 - LAN: daghang officer PC, usa ka MySQL
 
@@ -19,7 +21,7 @@ Matag bulan gikan sa petsa sa utang, ang interest = ang **karon nga unpaid balan
 **Server PC** (naay XAMPP): 
 1. Alamin ang IP: Command Prompt -> `ipconfig` -> IPv4 Address (pananglitan 192.168.1.10).
 2. For a new installation, phpMyAdmin -> SQL tab, run `database/utangpal.sql`.
-   For an existing installation, run `database/add_fund_expenses.sql` to enable pooled event expenses. Also run `database/add_password_recovery.sql` to safely add the recovery email and question storage without dropping records.
+   For an existing installation, run the applicable safe migrations, including `database/add_login_cooldown.sql` for login lockouts. Run `database/add_fund_expenses.sql` if enabling pooled event expenses.
 3. phpMyAdmin -> SQL tab, run:
    `CREATE USER 'officer'@'%' IDENTIFIED BY 'imong_password'; GRANT ALL ON utangpal.* TO 'officer'@'%'; FLUSH PRIVILEGES;`
 4. Windows Firewall -> Inbound Rule -> Port 3306 (TCP) -> Allow.

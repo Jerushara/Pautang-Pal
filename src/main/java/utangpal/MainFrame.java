@@ -471,7 +471,7 @@ void borrowerForm(int id, Object[] row) {
     void recordFundExpense() {
         BigDecimal available = Dao.totalFundAvailable();
         JTextField event = new JTextField(), description = new JTextField(), amt = new JTextField();
-        JTextField date = new JTextField(LocalDate.now().toString());
+        DatePickerField date = new DatePickerField(LocalDate.now());
         JLabel preview = new JLabel();
         updateExpensePreview(preview, amt.getText(), available);
         amt.getDocument().addDocumentListener(new DocumentListener() {
@@ -480,16 +480,11 @@ void borrowerForm(int id, Object[] row) {
             public void changedUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
         });
         if (!form("Record Event Expense",
-                new String[]{"Event name", "Description", "Amount (PHP)", "Balance preview", "Date (yyyy-mm-dd)"},
+                new String[]{"Event name", "Description", "Amount (PHP)", "Balance preview", "Date"},
                 event, description, amt, preview, date)) return;
         try {
-            LocalDate expenseDate;
-            try { expenseDate = LocalDate.parse(date.getText().trim()); }
-            catch (java.time.format.DateTimeParseException e) {
-                throw new Exception("Date must use yyyy-mm-dd format, e.g. " + LocalDate.now());
-            }
             Dao.recordFundExpense(event.getText().trim(), description.getText().trim(),
-                    amount(amt.getText()), java.sql.Date.valueOf(expenseDate), who);
+                    amount(amt.getText()), java.sql.Date.valueOf(date.getDate()), who);
             refreshAll();
         } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
     }
@@ -534,8 +529,9 @@ void borrowerForm(int id, Object[] row) {
     
         JComboBox<String> cf = new JComboBox<>();
         for (Object[] f : fs) cf.addItem(f[1] + " (Available " + Theme.php(f[6]) + ")");
-        JTextField amt = new JTextField(), due = new JTextField(LocalDate.now().plusDays(30).toString()), why = new JTextField();
-        if (!form("New Loan (5% monthly interest)", new String[]{"Borrower", "Fund Source", "Amount (PHP)", "Due date (yyyy-mm-dd)", "Purpose"},
+        JTextField amt = new JTextField(), why = new JTextField();
+        DatePickerField due = new DatePickerField(LocalDate.now().plusDays(30));
+        if (!form("New Loan (5% monthly interest)", new String[]{"Borrower", "Fund Source", "Amount (PHP)", "Due date", "Purpose"},
                 cb, cf, amt, due, why)) return;
         try {
             Integer bid = null;
@@ -544,9 +540,7 @@ void borrowerForm(int id, Object[] row) {
             if (bid == null) throw new Exception("Please pick a borrower from the suggestions.");
             int fid = ((Number) fs.get(cf.getSelectedIndex())[0]).intValue();
             double a = amount(amt.getText());
-            LocalDate dueDate;
-            try { dueDate = LocalDate.parse(due.getText().trim()); }
-            catch (java.time.format.DateTimeParseException x) { throw new Exception("Due date must be in yyyy-mm-dd format, e.g. " + LocalDate.now().plusDays(30)); }
+            LocalDate dueDate = due.getDate();
             if (dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
             double avail = Dao.fundAvailable(fid);
             if (a > avail + 0.005) throw new Exception("Insufficient funds. Available: " + Theme.php(avail));
