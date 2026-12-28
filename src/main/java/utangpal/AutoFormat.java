@@ -32,6 +32,11 @@ class AutoFormat extends DocumentFilter {
         String l = s.replaceAll("[^\\p{L}]", "");
         return l.isEmpty() ? "" : l.substring(0, 1).toUpperCase(Locale.ROOT);
     }
+    /** Year and section from "3B" or an older "BSIT 3B"; two nulls if there is no such ending. */
+    static String[] yearSection(String s) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?<!\\d)([1-4])[ -]*([A-D])$").matcher(s.trim().toUpperCase(Locale.ROOT));
+        return m.find() ? new String[]{m.group(1), m.group(2)} : new String[2];
+    }
     /** Capitalizes the first letter of each word; other letters stay as typed ("McArthur"). */
     static String name(String s) {
         StringBuilder sb = new StringBuilder(s);

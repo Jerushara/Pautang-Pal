@@ -582,7 +582,8 @@ public class Dao {
                     c.commit();
                     return false;
                 }
-                try (PreparedStatement ps = c.prepareStatement("UPDATE users SET password_hash=? WHERE id=?")) {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE users SET password_hash=?,login_failed_attempts=0,login_locked_until=NULL WHERE id=?")) {
                     ps.setString(1, hash(newPass));
                     ps.setInt(2, userId);
                     ps.executeUpdate();
@@ -1046,9 +1047,7 @@ public class Dao {
                     "SELECT l.id FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.id=? FOR UPDATE")) {
                 ps.setInt(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        return null;
-                    }
+                    if (!rs.next()) throw new IllegalArgumentException("This payment no longer exists.");
                     loanId = rs.getInt(1);
                 }
             }
