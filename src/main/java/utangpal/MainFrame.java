@@ -352,7 +352,7 @@ void borrowerForm(int id, Object[] row) {
         if (comma >= 0) {
             last.setText(full.substring(0, comma).trim());
             String rest = full.substring(comma + 1).trim();
-            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("^(.*?)\\s+([A-Za-z])\\.$").matcher(rest);
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("^(.*?)\\s+(\\p{L})\\.$").matcher(rest);
             if (mt.matches()) { first.setText(mt.group(1).trim()); mi.setText(mt.group(2).toUpperCase()); }
             else first.setText(rest);
         } else first.setText(full);   // old record saved before this change
@@ -364,22 +364,32 @@ void borrowerForm(int id, Object[] row) {
         sec.setSelectedItem(String.valueOf(ys.charAt(ys.length() - 1)));
     }
 
+    String oldNo = no.getText().trim();
+    no.putClientProperty("JTextField.placeholderText", "2024-33424");
+    AutoFormat.on(no, AutoFormat::studentNo);
+    AutoFormat.on(last, AutoFormat::name);
+    AutoFormat.on(first, AutoFormat::name);
+    AutoFormat.on(mi, AutoFormat::initial);
+
     String[] labels = {"Student ID", "Last name", "First name", "Middle initial", "Year", "Section", "Gmail"};
     while (form(id < 0 ? "Add Borrower" : "Edit Borrower", labels, no, last, first, mi, yr, sec, em)) {
         try {
+            String sno = no.getText().trim();
+            // IDs saved before this rule may stay as they are.
+            if (!sno.isEmpty() && !sno.equals(oldNo) && !sno.matches("\\d{4}-\\d{5}"))
+                throw new Exception("Student ID must be 4 digits, a dash, and 5 digits, like 2024-33424.");
             if (last.getText().isBlank()) throw new Exception("Last name is required.");
             if (first.getText().isBlank()) throw new Exception("First name is required.");
             String m = mi.getText().trim();
-            if (!m.isEmpty() && !m.matches("[A-Za-z]\\.?")) throw new Exception("Middle initial must be a single letter.");
             if (!em.getText().isBlank() && !em.getText().trim().matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+"))
                 throw new Exception("Invalid email format.");
 
             String name = last.getText().trim() + ", " + first.getText().trim()
-                    + (m.isEmpty() ? "" : " " + m.substring(0, 1).toUpperCase() + ".");
+                    + (m.isEmpty() ? "" : " " + m + ".");
             String ysec = yr.getSelectedItem() + "" + sec.getSelectedItem();
 
-            if (id < 0) Dao.addBorrower(no.getText().trim(), name, ysec, em.getText().trim());
-            else Dao.updateBorrower(id, no.getText().trim(), name, ysec, em.getText().trim());
+            if (id < 0) Dao.addBorrower(sno, name, ysec, em.getText().trim());
+            else Dao.updateBorrower(id, sno, name, ysec, em.getText().trim());
             refreshAll();
             return;
         } catch (Exception e) { err(e); }
