@@ -6,6 +6,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification)
 - Separate treasurer login: the treasurer manages fund sources and event expenses; officers manage borrowers, loans, and notifications. Both see the dashboard, Transaction Logs (loans released, payments, funds added, event expenses), interest log, and audit log
 - Audit Log: who (user ID and role) did what, to which record, when (with time zone), from where (IP address and device), old and new values, reason, and result. Covers logins, password changes and resets, borrowers, loans, payments, funds, expenses, interest, notices, and viewing or copying borrower records, including failed attempts
+- Mistakes can be corrected: officers can edit or delete a loan, and the treasurer can edit or delete an event expense or correct a fund amount. A reason is required, and the audit log keeps the old and new values. A new loan amount also recalculates interest already charged; a loan with payments cannot be deleted
 - Date and time are recorded for every transaction, and lists show the newest record first
 - Search box and button on every record list
 - No doubles: a borrower whose name or student ID already exists is refused
@@ -14,7 +15,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
 - Event fund expenses: record the event, amount, and date against pooled available funds; spending is automatically allocated across fund sources in ID order and shown in a separate table below Fund Sources
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
-- Balance = principal + interest - payments (automatic, instant)
+- Balance = principal + interest - verified payments (automatic, instant). Unverified cash lowers the balance only after an officer clicks Verify Payment in Transaction Logs; until then monthly interest still counts the full balance
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log
 - Login protection: five consecutive incorrect passwords for an account trigger a five-minute cooldown
 - Forgot-password recovery: emailed reset code or three configured recovery questions (offline, but still requires access to the MySQL database)
@@ -27,7 +28,7 @@ Matag bulan gikan sa petsa sa utang, ang interest = ang **karon nga unpaid balan
 **Server PC** (naay XAMPP): 
 1. Alamin ang IP: Command Prompt -> `ipconfig` -> IPv4 Address (pananglitan 192.168.1.10).
 2. For a new installation, phpMyAdmin -> SQL tab, run `database/utangpal.sql`.
-   For an existing installation, run the applicable safe migrations, including `database/add_login_cooldown.sql` for login lockouts. Run `database/add_fund_expenses.sql` if enabling pooled event expenses. Run `database/add_treasurer_audit.sql` once for the treasurer login and audit log (back up first; saved data is kept), then `database/upgrade_audit_log.sql` once for the full audit fields.
+   For an existing installation, run the applicable safe migrations, including `database/add_login_cooldown.sql` for login lockouts. Run `database/add_fund_expenses.sql` if enabling pooled event expenses. Run `database/add_treasurer_audit.sql` once for the treasurer login and audit log (back up first; saved data is kept), then `database/upgrade_audit_log.sql` once for the full audit fields, then `database/add_payment_verification.sql` once so that only verified payments lower a balance.
 3. phpMyAdmin -> SQL tab, run:
    `CREATE USER 'officer'@'%' IDENTIFIED BY 'imong_password'; GRANT ALL ON utangpal.* TO 'officer'@'%'; FLUSH PRIVILEGES;`
 4. Windows Firewall -> Inbound Rule -> Port 3306 (TCP) -> Allow.

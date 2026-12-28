@@ -55,9 +55,72 @@ public class DaoSelfCheck {
         List<Object[]> log = Dao.transactions();
         for (int i = 0; i < types.length; i++)
             check(types[i].equals(log.get(i)[2]) && ((Number) log.get(i)[3]).doubleValue() == amounts[i], "transaction log: " + types[i]);
+        corrections(first, third, fund, due);
         check(!Dao.login("admin", "wrong") && audit(0).contains("Wrong password"), "failed login is audited");
         check(!Dao.login("hunter2-" + tag, "x") && audit(0).contains("(unknown account)") && !audit(0).contains("hunter2"), "unknown username is not stored");
         System.out.println("All checks passed.");
+    }
+
+    /** Unverified payments, and correcting loans, event expenses and fund amounts. */
+    static void corrections(int first, int third, int fund, String due) {
+        java.sql.Date today = java.sql.Date.valueOf(LocalDate.now());
+        double free = available(fund);
+        Dao.addLoan(first, fund, 1000, due, "");
+        int loan = id(Dao.loans().get(0));
+        Dao.addPayment(loan, 400, "CASH", "", false, Dao.actor);
+        int cash = id(Dao.payments().get(0));
+        check(balance(loan) == 1000 && available(fund) == free - 1000, "unverified cash does not count");
+        refused(() -> Dao.addPayment(loan, 601, "CASH", "", true, Dao.actor), "payment above what the unverified one leaves");
+        Dao.verifyPayment(cash);
+        check(balance(loan) == 600 && available(fund) == free - 600, "verified cash counts");
+        check(audit(0).contains("Verified: No; Loan balance: PHP 1,000.00") && audit(0).contains("Verified: Yes; Loan balance: PHP 600.00"), "verification is audited");
+        check(Dao.transactions().get(0)[2].equals("Payment verified"), "verification is in the transaction log");
+        refused(() -> Dao.verifyPayment(cash), "verifying twice");
+
+        // Two months charged on 600: 30.00, then 31.50. At 900 they should have been 45.00 and 47.25.
+        Dao.exec("UPDATE loans SET date_lent=CURDATE()-INTERVAL 70 DAY,next_interest_date=CURDATE()-INTERVAL 40 DAY WHERE id=?", loan);
+        for (double[] m : new double[][]{{30, 600}, {31.5, 630}})
+            check(Dao.chargeInterest(loan, java.sql.Date.valueOf(Dao.rows("SELECT next_interest_date FROM loans WHERE id=?", loan).get(0)[0].toString()), m[0], 5, m[1]), "interest");
+        Dao.updateLoan(loan, first, fund, 1300, due, "", "typed 1000");
+        check(balance(loan) == 992.25 && available(fund) == free - 900, "a new amount recalculates interest and funds");
+        check(audit(0).contains("Principal: PHP 1,000.00; Loan balance: PHP 661.50") && audit(0).contains("Principal: PHP 1,300.00; Loan balance: PHP 992.25")
+                && audit(0).contains("typed 1000"), "loan edit is audited");
+        check(((Number) Dao.transactions().get(0)[3]).doubleValue() == 1300, "corrected amount is in the transaction log");
+        Dao.updateLoan(loan, first, fund, 1000, due, "", "back");
+        check(balance(loan) == 661.5, "correcting back gives the first balance again");
+        refused(() -> Dao.updateLoan(loan, first, fund, 300, due, "", "x"), "loan below its payments");
+        check(balance(loan) == 661.5, "a refused edit changes nothing");
+        refused(() -> Dao.updateLoan(loan, first, fund, 9_000_000, due, "", "x"), "loan edit above the available fund");
+        refused(() -> Dao.updateLoan(loan, first, fund, 1000, "2020-01-01", "", "x"), "due date before the date lent");
+        refused(() -> Dao.updateLoan(loan, first, fund, 1000, due, "", "x"), "edit without a change");
+        Dao.updateLoan(loan, third, fund, 1000, due, "Books", "wrong person");
+        check(audit(0).contains("Borrower: Third") && audit(0).contains("Purpose: Books") && !audit(0).contains("Principal:"), "only changed fields are logged");
+        refused(() -> Dao.deleteLoan(loan, "x"), "deleting a loan with payments");
+        Dao.deletePayment(cash, "x");
+        Dao.deleteLoan(loan, "entered twice");
+        check(available(fund) == free && audit(0).contains("DELETE LOAN") && audit(0).contains("entered twice"), "deleting a loan returns its money");
+
+        Dao.recordFundExpense("Party", "", 100, today, Dao.actor);
+        int expense = id(Dao.fundExpenses().get(0));
+        double all = Dao.totalFundAvailable().doubleValue();
+        Dao.updateFundExpense(expense, "Party", "", 10, today, "typed 100");
+        check(Dao.totalFundAvailable().doubleValue() == all + 90 && audit(0).contains("Amount: PHP 100.00") && audit(0).contains("Amount: PHP 10.00"), "expense correction");
+        refused(() -> Dao.updateFundExpense(expense, "Party", "", all + 101, today, "x"), "expense above the available funds");
+        Dao.updateFundExpense(expense, "Party", "", all + 100, today, "uses every fund to the last centavo");
+        check(Dao.totalFundAvailable().signum() == 0, "expense may use everything");
+        Dao.deleteFundExpense(expense, "cancelled");
+        check(Dao.totalFundAvailable().doubleValue() == all + 100, "deleting an expense returns its money");
+
+        double total = ((Number) Dao.rows("SELECT total_amount FROM fund_sources WHERE id=?", fund).get(0)[0]).doubleValue();
+        Dao.correctFund(fund, total - 1, "typed 1 too much");
+        check(available(fund) == free - 1 && audit(0).contains("CORRECT FUND AMOUNT"), "fund amount goes down");
+        refused(() -> Dao.correctFund(fund, 1, "x"), "fund below what is already lent");
+        Dao.correctFund(fund, total, "back");
+    }
+    static double balance(int loan) { return ((Number) Dao.loanInfo(loan).get(0)[2]).doubleValue(); }
+    static double available(int fund) {
+        for (Object[] f : Dao.funds()) if (id(f) == fund) return ((Number) f[6]).doubleValue();
+        throw new AssertionError("No fund #" + fund);
     }
 
     static int id(Object[] row) { return ((Number) row[0]).intValue(); }
