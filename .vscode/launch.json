@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Run PautangPal",
+      "request": "launch",
+      "mainClass": "utangpal.Main",
+      "javaExec": "C:\\Program Files\\Java\\jdk-27.0.1.1\\bin\\java.exe"
+    }
+  ]
+}
