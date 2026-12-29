@@ -19,6 +19,11 @@ class Receipt {
     static byte[] read(File f) throws IOException {
         BufferedImage in = ImageIO.read(f);
         if (in == null) throw new IOException("This file is not a JPG or PNG photo.");
+        return encode(in);
+    }
+
+    static byte[] encode(BufferedImage in) throws IOException {
+        if (in == null) throw new IOException("The camera did not return a photo.");
         double scale = Math.min(1, MAX_SIDE / Math.max(in.getWidth(), in.getHeight()));
         while (true) {
             int w = Math.max(1, (int) (in.getWidth() * scale)), h = Math.max(1, (int) (in.getHeight() * scale));
@@ -28,7 +33,7 @@ class Receipt {
             g.drawImage(in, 0, 0, w, h, Color.WHITE, null);
             g.dispose();
             ByteArrayOutputStream jpg = new ByteArrayOutputStream();
-            ImageIO.write(out, "jpg", jpg);
+            if (!ImageIO.write(out, "jpg", jpg)) throw new IOException("Could not encode the receipt photo.");
             if (jpg.size() <= MAX_BYTES) return jpg.toByteArray();
             scale *= 0.8;
         }

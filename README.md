@@ -3,7 +3,7 @@
 Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 
 ## Features
-- Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification)
+- Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification); staff receipt photos can be selected from a file or captured with a connected webcam
 - Staff approval: staff (the treasurer, the vice president, and any other staff login) can add borrowers, issue loans, and record payments received, each with a photo of the receipt. Nothing they submit changes a balance until the admin opens **Approvals**, checks the receipt, and approves it; a rejection needs a reason. An approved entry is dated when it was submitted. The admin makes staff logins with **+ Staff Login** on that page
 - Separate treasurer login: the treasurer also manages fund sources and event expenses; the admin (officer) also edits and deletes records, verifies payments, and sends notifications. Both see the dashboard, Transaction Logs (loans released, payments, funds added, event expenses), interest log, and audit log
 - Audit Log: who (user ID and role) did what, to which record, when (with time zone), from where (IP address and device), old and new values, reason, and result. Covers logins, password changes and resets, borrowers, loans, payments, funds, expenses, interest, notices, and viewing or copying borrower records, including failed attempts

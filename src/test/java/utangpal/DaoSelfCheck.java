@@ -196,6 +196,10 @@ public class DaoSelfCheck {
             java.awt.image.BufferedImage big = new java.awt.image.BufferedImage(3000, 2000, java.awt.image.BufferedImage.TYPE_INT_ARGB);
             java.util.Random rnd = new java.util.Random(1);
             for (int x = 0; x < 3000; x++) for (int y = 0; y < 2000; y++) big.setRGB(x, y, rnd.nextInt());
+            byte[] captured = Receipt.encode(big);
+            check(captured.length <= Receipt.MAX_BYTES
+                    && javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(captured)) != null,
+                    "captured photo is compressed to a readable JPEG");
             java.io.File f = java.io.File.createTempFile("receipt", ".png");
             javax.imageio.ImageIO.write(big, "png", f);
             check(Receipt.read(f).length <= Receipt.MAX_BYTES, "photo is shrunk");
