@@ -827,7 +827,7 @@ public class Dao {
     // ---- loans ----
     // Loans saved before times were recorded show only their date.
     private static final String LOANS = "SELECT v.id,DATE_FORMAT(IFNULL(l.created_at,l.date_lent),IF(l.created_at IS NULL,'%Y-%m-%d','%Y-%m-%d %H:%i'))," +
-            "v.full_name,v.principal,v.interest,v.total,v.paid,v.pending,v.balance,v.due_date,v.next_interest_date,v.status " +
+            "v.full_name,v.principal,v.interest,v.total,v.paid,v.pending,v.balance,v.due_date,v.next_interest_date,IF(v.status='ACTIVE' AND v.paid>0,'PARTIAL',v.status) " +
             "FROM v_loans v JOIN loans l ON l.id=v.id ";
     public static List<Object[]> loans() {
         return rows(LOANS + "ORDER BY v.id DESC");

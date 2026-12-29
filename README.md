@@ -16,6 +16,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - JPCS Funds Sources: asa gikan ang budget (membership fees, event revenue...), Lent Out, Collected, Available
 - One unified fund: all fund sources are added together, and loans and event expenses come from that total, with no fund source to choose. Event expenses are shown in a separate table below Fund Sources
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
+- Payments can be full or partial: choose the payment type when recording or submitting one. The rest stays owed, and a loan that is partly paid and not yet overdue shows as PARTIAL
 - Balance = principal + interest - verified payments (automatic, instant). Unverified cash lowers the balance only after an officer clicks Verify Payment in Transaction Logs; until then monthly interest still counts the full balance
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log
 - Login protection: five consecutive incorrect passwords for an account trigger a five-minute cooldown

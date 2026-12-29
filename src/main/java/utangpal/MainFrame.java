@@ -605,11 +605,11 @@ void borrowerForm(int id, Object[] row) {
         JTextField event = field(row[1]), description = field(row[2]), amt = field(row[3]);
         DatePickerField date = new DatePickerField(id < 0 ? LocalDate.now() : LocalDate.parse(row[4].toString()));
         JLabel preview = new JLabel();
-        updateExpensePreview(preview, amt.getText(), available);
+        updateRemaining(preview, amt.getText(), available);
         amt.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
-            public void removeUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
-            public void changedUpdate(DocumentEvent e) { updateExpensePreview(preview, amt.getText(), available); }
+            public void insertUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), available); }
+            public void removeUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), available); }
+            public void changedUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), available); }
         });
         if (!form(id < 0 ? "Record Event Expense" : "Edit Event Expense",
                 new String[]{"Event name", "Description", "Amount (PHP)", "Available funds", "Left after this", "Date"},
@@ -628,7 +628,7 @@ void borrowerForm(int id, Object[] row) {
         } catch (Exception e) { err(new Exception("Please check your input: " + e.getMessage())); }
     }
 
-    private static void updateExpensePreview(JLabel preview, String input, BigDecimal available) {
+    private static void updateRemaining(JLabel preview, String input, BigDecimal available) {
         String normalized = input.trim().replace(",", "");
         if (!normalized.matches("\\d+(\\.\\d{1,2})?") || new BigDecimal(normalized).signum() <= 0) {
             preview.setText("Enter an amount");
@@ -708,17 +708,33 @@ void borrowerForm(int id, Object[] row) {
         int id = loans.selectedId();
         if (id < 0) { msg("Please select a loan from the table."); return; }
         Object[] info = Dao.loanInfo(id).get(0);
-        double bal = ((Number) info[2]).doubleValue(), left = ((BigDecimal) info[2]).subtract((BigDecimal) info[5]).doubleValue();
-        if (bal <= 0) { msg("This loan is already fully paid."); return; }
-        if (left <= 0) { msg("Unverified payments already cover this loan. " + (Dao.admin ? "Verify them" : "The admin can verify them") + " in Transaction Logs."); return; }
-        JTextField amt = new JTextField(String.format(Locale.US, "%.2f", left)), ref = new JTextField();
+        BigDecimal left = ((BigDecimal) info[2]).subtract((BigDecimal) info[5]);
+        if (((BigDecimal) info[2]).signum() <= 0) { msg("This loan is already fully paid."); return; }
+        if (left.signum() <= 0) { msg("Unverified payments already cover this loan. " + (Dao.admin ? "Verify them" : "The admin can verify them") + " in Transaction Logs."); return; }
+        JTextField amt = new JTextField(left.toPlainString()), ref = new JTextField();
+        amt.setEditable(false);
+        JLabel preview = new JLabel(Theme.peso(BigDecimal.ZERO));
+        amt.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
+            public void removeUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
+            public void changedUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
+        });
+        JComboBox<String> type = new JComboBox<>(new String[]{"Full payment", "Partial payment"});
+        type.addActionListener(e -> {
+            boolean partial = type.getSelectedIndex() == 1;
+            amt.setText(partial ? "" : left.toPlainString());
+            amt.setEditable(partial);
+            if (partial) amt.requestFocusInWindow();
+        });
         JComboBox<String> m = new JComboBox<>(new String[]{"CASH", "GCASH"});
         JCheckBox ok = new JCheckBox("Yes, I have seen the receipt / cash");
         ReceiptButton receipt = new ReceiptButton();
         while (form(Dao.admin ? "Record Payment" : "Submit Payment for Approval",
-                new String[]{"Amount (PHP)", "Method", "GCash reference no.", Dao.admin ? "Verified?" : "Receipt photo"},
-                amt, m, ref, Dao.admin ? ok : receipt)) try {
+                new String[]{"Payment type", "Amount (PHP)", "Left to pay after this", "Method", "GCash reference no.", Dao.admin ? "Verified?" : "Receipt photo"},
+                type, amt, preview, m, ref, Dao.admin ? ok : receipt)) try {
             double v = amount(amt.getText());
+            if (type.getSelectedIndex() == 1 && BigDecimal.valueOf(v).compareTo(left) >= 0)
+                throw new Exception("A partial payment must be less than " + Theme.php(left) + ". Choose Full payment to pay everything.");
             String method = (String) m.getSelectedItem();
             if (method.equals("GCASH")) {
                 if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");

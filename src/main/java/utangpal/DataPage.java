@@ -56,6 +56,7 @@ public class DataPage extends JPanel {
         PILLS.put("SENT", on);
         PILLS.put("SUCCESS", on);
         PILLS.put("YES", on);
+        PILLS.put("PARTIAL", warn);
         PILLS.put("PAID", off);
         PILLS.put("OVERDUE", bad);
         PILLS.put("FAILED", bad);
