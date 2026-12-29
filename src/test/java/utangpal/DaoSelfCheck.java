@@ -46,7 +46,9 @@ public class DaoSelfCheck {
         check(audit(0).contains("Loan balance: PHP 1,000.00") && audit(0).contains("Loan balance: PHP 800.00"), "payment shows the balance change");
         check(audit(0).contains("RECORD PAYMENT") && audit(0).contains(name), "payment is audited");
         refused(() -> Dao.addPayment(id(loan), 801, "CASH", "", true, Dao.actor), "payment above the balance");
+        check(loan[11].equals("ACTIVE") && Dao.loans().get(0)[11].equals("PARTIAL"), "a partly paid loan shows as PARTIAL");
         Dao.deletePayment(id(Dao.payments().get(0)), "wrong loan");
+        check(Dao.loans().get(0)[11].equals("ACTIVE"), "ACTIVE again without the payment");
         check(audit(0).contains("DELETE PAYMENT") && audit(0).contains("200.00") && audit(0).contains("wrong loan"), "payment deletion is audited");
         Dao.addToFund(fund, 1234.5);
         Dao.recordFundExpense("Event" + tag, "", 50, java.sql.Date.valueOf(LocalDate.now()), Dao.actor);
