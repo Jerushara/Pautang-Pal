@@ -42,10 +42,10 @@ public class DaoSelfCheck {
         check(audit(1).contains("Loan #" + id(Dao.loans().get(0))) && audit(1).contains("SUCCESS"), "loan entry names the loan");
         Object[] loan = Dao.loans().get(0);
         check(loan[1].toString().matches("\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d"), "loan has date and time");
-        Dao.addPayment(id(loan), 200, "CASH", "", true, Dao.actor);
+        Dao.addPayment(id(loan), 200, "CASH", "", true, Dao.actor, null);
         check(audit(0).contains("Loan balance: PHP 1,000.00") && audit(0).contains("Loan balance: PHP 800.00"), "payment shows the balance change");
         check(audit(0).contains("RECORD PAYMENT") && audit(0).contains(name), "payment is audited");
-        refused(() -> Dao.addPayment(id(loan), 801, "CASH", "", true, Dao.actor), "payment above the balance");
+        refused(() -> Dao.addPayment(id(loan), 801, "CASH", "", true, Dao.actor, null), "payment above the balance");
         check(loan[11].equals("ACTIVE") && Dao.loans().get(0)[11].equals("PARTIAL"), "a partly paid loan shows as PARTIAL");
         Dao.deletePayment(id(Dao.payments().get(0)), "wrong loan");
         check(Dao.loans().get(0)[11].equals("ACTIVE"), "ACTIVE again without the payment");
@@ -75,10 +75,10 @@ public class DaoSelfCheck {
         double free = available();
         Dao.addLoan(first, 1000, due, "");
         int loan = id(Dao.loans().get(0));
-        Dao.addPayment(loan, 400, "CASH", "", false, Dao.actor);
+        Dao.addPayment(loan, 400, "CASH", "", false, Dao.actor, null);
         int cash = id(Dao.payments().get(0));
         check(balance(loan) == 1000 && available() == free - 1000, "unverified cash does not count");
-        refused(() -> Dao.addPayment(loan, 601, "CASH", "", true, Dao.actor), "payment above what the unverified one leaves");
+        refused(() -> Dao.addPayment(loan, 601, "CASH", "", true, Dao.actor, null), "payment above what the unverified one leaves");
         Dao.verifyPayment(cash);
         check(balance(loan) == 600 && available() == free - 600, "verified cash counts");
         check(audit(0).contains("Verified: No; Loan balance: PHP 1,000.00") && audit(0).contains("Verified: Yes; Loan balance: PHP 600.00"), "verification is audited");
@@ -166,11 +166,12 @@ public class DaoSelfCheck {
         refused(() -> Dao.approveRequest(request), "approving twice");
 
         check(Dao.login("treasurer", "treasurer123"), "treasurer");
-        refused(() -> Dao.addPayment(loan, 1, "CASH", "", true, Dao.actor), "treasurer recording a payment directly");
-        Dao.submitPayment(loan, 300, "GCASH", "777", photo);
-        int paid = id(Dao.requests().get(0));
-        refused(() -> Dao.submitPayment(loan, 201, "CASH", "", photo), "waiting payments above the balance");
-        Dao.submitPayment(loan, 200, "CASH", "", photo);
+        refused(() -> Dao.addPayment(loan, 1, "CASH", "", true, Dao.actor, null), "treasurer recording a payment directly");
+        int paid = Dao.submitPayment(loan, 300, "GCASH", "777", null);
+        check(paid == id(Dao.requests().get(0)) && Dao.receipt(paid).length == 0, "a payment needs no photo");
+        refused(() -> Dao.requestSlip(request + 1000), "receipt of a missing request");
+        refused(() -> Dao.submitPayment(loan, 201, "CASH", "", null), "waiting payments above the balance");
+        Dao.submitPayment(loan, 200, "CASH", "", null);
         int wrong = id(Dao.requests().get(0));
         check(balance(loan) == 500, "a waiting payment does not count");
         Dao.login("admin", "admin123");
@@ -182,15 +183,38 @@ public class DaoSelfCheck {
         refused(() -> Dao.approveRequest(wrong), "approving a rejected request");
 
         Dao.login(staff, "password1");
-        Dao.submitPayment(loan, 200, "CASH", "", photo);
-        int orphan = id(Dao.requests().get(0));
+        refused(() -> Dao.submitPayment(loan, 200, "CASH", "", new java.math.BigDecimal("199.99")), "cash below the amount");
+        int orphan = Dao.submitPayment(loan, 200, "CASH", "", new java.math.BigDecimal(1000));
         Dao.login("admin", "admin123");
         Dao.deletePayment(id(Dao.payments().get(0)), "x");
         Dao.deleteLoan(loan, "x");
         refused(() -> Dao.approveRequest(orphan), "payment for a deleted loan");
+        ReceiptSlip slip = Dao.requestSlip(orphan);
+        check(slip.cash().intValue() == 1000 && slip.amount().intValue() == 200 && slip.from().equals(Dao.rows("SELECT full_name FROM borrowers WHERE id=?", first).get(0)[0])
+                && slip.purpose().equals("Loan #" + loan) && slip.note().startsWith("Waiting"), "receipt of a waiting payment");
         Dao.rejectRequest(orphan, "loan deleted");
         check(available() == free, "funds are back");
+        change(first, due);
         photoFits();
+    }
+    /** Paying with a bigger bill: only the amount counts, and the change is on record. */
+    static void change(int borrower, String due) {
+        Dao.addLoan(borrower, 500, due, "");
+        int loan = id(Dao.loans().get(0));
+        java.math.BigDecimal bill = new java.math.BigDecimal(1000);
+        refused(() -> Dao.addPayment(loan, 500, "CASH", "", true, Dao.actor, new java.math.BigDecimal(499)), "cash below the amount");
+        int id = Dao.addPayment(loan, 350.5, "CASH", "", true, Dao.actor, bill);
+        check(balance(loan) == 149.5 && audit(0).contains("cash received PHP 1,000.00, change PHP 649.50"), "only the amount counts");
+        check(((Number) Dao.transactions().get(0)[3]).doubleValue() == 350.5, "the transaction log shows the amount, not the bill");
+        ReceiptSlip slip = Dao.paymentSlip(id, bill);
+        check(slip.no().equals(String.format("P-%06d", id)) && slip.amount().doubleValue() == 350.5 && slip.note().isEmpty(), "receipt of a payment");
+        String[][] sums = {{"0.50", "Zero Pesos and 50/100"}, {"1.00", "One Peso"}, {"125.00", "One Hundred Twenty Five Pesos"},
+            {"1000.00", "One Thousand Pesos"}, {"99013419.05", "Ninety Nine Million Thirteen Thousand Four Hundred Nineteen Pesos and 05/100"}};
+        for (String[] w : sums) check(ReceiptSlip.words(new java.math.BigDecimal(w[0])).equals(w[1]), "amount in words: " + w[0]);
+        try { check(new String(slip.pdf(), java.nio.charset.StandardCharsets.ISO_8859_1).startsWith("%PDF-"), "PDF receipt"); }
+        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        Dao.deletePayment(id, "x");
+        Dao.deleteLoan(loan, "x");
     }
     /** A large, noisy photo still fits MySQL's packet limit. */
     static void photoFits() {

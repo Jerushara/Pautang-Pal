@@ -142,7 +142,7 @@ public class MainFrame extends JFrame {
         approvals = new DataPage("Requests", new String[]{"ID", "Submitted", "Status", "Type", "Amount", "Submitted by", "Details", "Decided by", "Decided", "Reason"},
                 Dao::requests, Dao.admin ? new JButton[]{addS, review} : new JButton[]{review})
                 .heading(Dao.admin ? "Approvals" : "My Requests", Dao.admin
-                        ? "Loans and payments entered by staff. Check the receipt, then approve or reject."
+                        ? "Loans and payments entered by staff. Check the receipt and the money, then approve or reject."
                         : "Loans and payments you submitted. They count once the admin approves them.");
         interest = new DataPage("Interest charges", new String[]{"ID", "Borrower", "Applied On", "Balance Before", "Rate %", "Interest", "Recorded"}, Dao::interestLog)
         .heading("Interest Log", "Monthly interest applied automatically to unpaid balances.");
@@ -711,14 +711,22 @@ void borrowerForm(int id, Object[] row) {
         BigDecimal left = ((BigDecimal) info[2]).subtract((BigDecimal) info[5]);
         if (((BigDecimal) info[2]).signum() <= 0) { msg("This loan is already fully paid."); return; }
         if (left.signum() <= 0) { msg("Unverified payments already cover this loan. " + (Dao.admin ? "Verify them" : "The admin can verify them") + " in Transaction Logs."); return; }
-        JTextField amt = new JTextField(left.toPlainString()), ref = new JTextField();
+        JTextField amt = new JTextField(left.toPlainString()), ref = new JTextField(), cash = new JTextField();
         amt.setEditable(false);
-        JLabel preview = new JLabel(Theme.peso(BigDecimal.ZERO));
-        amt.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
-            public void removeUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
-            public void changedUpdate(DocumentEvent e) { updateRemaining(preview, amt.getText(), left); }
-        });
+        cash.putClientProperty("JTextField.placeholderText", "Leave blank if exact");
+        JLabel preview = new JLabel(Theme.peso(BigDecimal.ZERO)), change = new JLabel(Theme.peso(BigDecimal.ZERO));
+        DocumentListener typing = new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { update(); }
+            public void removeUpdate(DocumentEvent e) { update(); }
+            public void changedUpdate(DocumentEvent e) { update(); }
+            void update() {
+                updateRemaining(preview, amt.getText(), left);
+                try { updateRemaining(change, amt.getText(), BigDecimal.valueOf(amount(cash.getText().isBlank() ? amt.getText() : cash.getText()))); }
+                catch (Exception e) { change.setText("Enter an amount"); }
+            }
+        };
+        amt.getDocument().addDocumentListener(typing);
+        cash.getDocument().addDocumentListener(typing);
         JComboBox<String> type = new JComboBox<>(new String[]{"Full payment", "Partial payment"});
         type.addActionListener(e -> {
             boolean partial = type.getSelectedIndex() == 1;
@@ -727,11 +735,17 @@ void borrowerForm(int id, Object[] row) {
             if (partial) amt.requestFocusInWindow();
         });
         JComboBox<String> m = new JComboBox<>(new String[]{"CASH", "GCASH"});
+        m.addActionListener(e -> {
+            cash.setEnabled("CASH".equals(m.getSelectedItem()));
+            if (!cash.isEnabled()) cash.setText("");
+        });
         JCheckBox ok = new JCheckBox("Yes, I have seen the receipt / cash");
-        ReceiptButton receipt = new ReceiptButton();
-        while (form(Dao.admin ? "Record Payment" : "Submit Payment for Approval",
-                new String[]{"Payment type", "Amount (PHP)", "Left to pay after this", "Method", "GCash reference no.", Dao.admin ? "Verified?" : "Receipt photo"},
-                type, amt, preview, m, ref, Dao.admin ? ok : receipt)) try {
+        String[] labels = {"Payment type", "Amount (PHP)", "Left to pay after this", "Method", "Cash received (PHP)", "Change", "GCash reference no.", "Verified?"};
+        int saved = -1;
+        BigDecimal given = null;
+        while (saved < 0) try {
+            if (!form(Dao.admin ? "Record Payment" : "Submit Payment for Approval",
+                    Dao.admin ? labels : java.util.Arrays.copyOf(labels, 7), type, amt, preview, m, cash, change, ref, ok)) return;
             double v = amount(amt.getText());
             if (type.getSelectedIndex() == 1 && BigDecimal.valueOf(v).compareTo(left) >= 0)
                 throw new Exception("A partial payment must be less than " + Theme.php(left) + ". Choose Full payment to pay everything.");
@@ -740,17 +754,76 @@ void borrowerForm(int id, Object[] row) {
                 if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
                 if (Dao.admin && !ok.isSelected()) throw new Exception("Verify the GCash receipt first, then tick 'Verified'.");
             }
-            if (!Dao.admin) {
-                Dao.submitPayment(id, v, method, ref.getText().trim(), receipt.jpeg);
-                refreshAll();
-                msg("Sent to the admin. The balance goes down once it is approved.");
-                return;
-            }
-            Dao.addPayment(id, v, method, ref.getText().trim(), ok.isSelected(), who);
-            refreshAll();   // balance recalculates instantly (computed in the database view)
-            if (!ok.isSelected()) msg("Saved as unverified. The balance goes down once you verify it in Transaction Logs.");
-            return;
+            given = cash.getText().isBlank() ? null : BigDecimal.valueOf(amount(cash.getText()));
+            if (given != null && given.compareTo(BigDecimal.valueOf(v)) < 0)
+                throw new Exception("The cash received is less than the amount being paid. Choose Partial payment if they cannot pay everything.");
+            Object[] options = {"Confirm Payment", "Go Back"};
+            if (JOptionPane.showOptionDialog(this, "Borrower: " + info[0] + "\nAmount: " + Theme.php(v) + " (" + method + ")"
+                    + (method.equals("GCASH") ? "\nReference no.: " + ref.getText().trim() : "")
+                    + (given == null ? "" : "\nCash received: " + Theme.php(given) + "\nChange to give: " + change.getText())
+                    + "\nLeft to pay after this: " + preview.getText() + "\n\nIs this correct?",
+                    "Confirm Payment", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[1]) != 0) continue;
+            saved = Dao.admin ? Dao.addPayment(id, v, method, ref.getText().trim(), ok.isSelected(), who, given)
+                    : Dao.submitPayment(id, v, method, ref.getText().trim(), given);
         } catch (Exception e) { err(e); }
+        // Outside the loop: an error from here on must not reopen the form, or the payment could be entered twice.
+        try {
+            refreshAll();   // balance recalculates instantly (computed in the database view)
+            showReceipt(Dao.admin ? Dao.paymentSlip(saved, given) : Dao.requestSlip(saved), (Dao.admin ? "Payment #" : "Request #") + saved,
+                    !Dao.admin ? "Sent to the admin. The balance goes down once it is approved."
+                    : ok.isSelected() ? "Payment saved." : "Saved as unverified. The balance goes down once you verify it in Transaction Logs.");
+        } catch (RuntimeException e) { err(e); }
+    }
+
+    // ---------------- Receipts ----------------
+    private static JLabel picture(ReceiptSlip slip) {
+        return new JLabel(new Icon() {
+            public int getIconWidth() { return ReceiptSlip.W * 3 / 2; }
+            public int getIconHeight() { return ReceiptSlip.H * 3 / 2; }
+            public void paintIcon(java.awt.Component c, Graphics g, int x, int y) {
+                java.awt.Graphics2D g2 = (java.awt.Graphics2D) g.create();
+                g2.translate(x, y);
+                g2.scale(1.5, 1.5);
+                slip.paint(g2);
+                g2.dispose();
+            }
+        });
+    }
+
+    /** Stays open after printing or saving, so that both can be done or tried again. */
+    private void showReceipt(ReceiptSlip slip, String record, String text) {
+        JPanel p = new JPanel(new BorderLayout(0, 10));
+        p.add(new JLabel(text), BorderLayout.NORTH);
+        p.add(picture(slip), BorderLayout.CENTER);
+        Object[] options = {"Print Receipt", "Save as PDF", "Close"};
+        int choice;
+        while ((choice = JOptionPane.showOptionDialog(this, p, "Receipt " + slip.no(), JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, options, options[0])) == 0 || choice == 1) exportReceipt(slip, record, choice == 0);
+    }
+
+    private void exportReceipt(ReceiptSlip slip, String record, boolean print) {
+        String done = print ? "Printed the receipt" : "Saved the receipt as PDF";
+        try {
+            if (print) {
+                if (!slip.print()) return;
+            } else {
+                JFileChooser pick = new JFileChooser();
+                pick.setFileFilter(new FileNameExtensionFilter("PDF", "pdf"));
+                pick.setSelectedFile(new java.io.File("Receipt " + slip.no() + ".pdf"));
+                if (pick.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+                java.io.File f = pick.getSelectedFile();
+                if (!f.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")) f = new java.io.File(f.getPath() + ".pdf");
+                if (f.exists() && JOptionPane.showConfirmDialog(this, f.getName() + " already exists. Replace it?", "Save as PDF",
+                        JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+                slip.save(f);
+            }
+        } catch (java.io.IOException | java.awt.print.PrinterException e) {
+            Dao.logExport(record, done, e);
+            err(new Exception((print ? "Could not print the receipt: " : "Could not save the receipt: ") + e.getMessage()));
+            return;
+        }
+        try { Dao.logExport(record, done, null); } catch (RuntimeException e) { err(e); }
+        if (!print) msg("Receipt saved.");
     }
 
     // ---------------- Approvals ----------------
@@ -874,24 +947,37 @@ void borrowerForm(int id, Object[] row) {
             for (Object[] x : Dao.requests()) if (((Number) x[0]).intValue() == id) r = x;
             if (r == null) throw new IllegalArgumentException("This request no longer exists.");
             JPanel p = new JPanel(new BorderLayout(0, 10));
-            JTextArea text = new JTextArea(r[3] + " of " + Theme.php(r[4]) + "\n" + r[6] + "\nSubmitted by " + r[5] + ", " + DataPage.Cells.shown(r[1]));
+            JTextArea text = new JTextArea(r[3] + " of " + Theme.php(r[4]) + "\n" + r[6] + "\nSubmitted by " + r[5] + ", " + DataPage.Cells.shown(r[1]), 5, 0);   // 5 rows: leaves room for details that wrap
             text.setEditable(false);
             text.setOpaque(false);
             text.setLineWrap(true);
             text.setWrapStyleWord(true);
             p.add(text, BorderLayout.NORTH);
-            ImageIcon image = new ImageIcon(Dao.receipt(id));
-            if (image.getIconWidth() > 800) image = new ImageIcon(image.getImage().getScaledInstance(800, -1, java.awt.Image.SCALE_SMOOTH));
-            JScrollPane photo = new JScrollPane(new JLabel(image));
-            photo.setPreferredSize(new Dimension(840, 440));
-            photo.getVerticalScrollBar().setUnitIncrement(24);
-            p.add(photo, BorderLayout.CENTER);
-            boolean open = Dao.admin && "PENDING".equals(r[2]);
-            Object[] options = open ? new Object[]{"Approve", "Reject", "Cancel"} : new Object[]{"Close"};
-            int choice = JOptionPane.showOptionDialog(this, p, "Request #" + id, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
-                    null, options, options[options.length - 1]);
-            if (!open || choice < 0 || choice > 1) return;
-            if (choice == 0) Dao.approveRequest(id);
+            byte[] jpeg = Dao.receipt(id);
+            ReceiptSlip slip = jpeg.length == 0 ? Dao.requestSlip(id) : null;   // payments have no photo, except old ones
+            if (slip != null) p.add(picture(slip), BorderLayout.CENTER);
+            else {
+                ImageIcon image = new ImageIcon(jpeg);
+                if (image.getIconWidth() > 800) image = new ImageIcon(image.getImage().getScaledInstance(800, -1, java.awt.Image.SCALE_SMOOTH));
+                JScrollPane photo = new JScrollPane(new JLabel(image));
+                photo.setPreferredSize(new Dimension(840, 440));
+                photo.getVerticalScrollBar().setUnitIncrement(24);
+                p.add(photo, BorderLayout.CENTER);
+            }
+            List<String> options = new java.util.ArrayList<>();
+            if (Dao.admin && "PENDING".equals(r[2])) options.addAll(List.of("Approve", "Reject"));
+            if (slip != null) options.addAll(List.of("Print Receipt", "Save as PDF"));
+            options.add("Close");
+            String choice;
+            while (true) {
+                int i = JOptionPane.showOptionDialog(this, p, "Request #" + id, JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                        null, options.toArray(), "Close");
+                choice = i < 0 ? "Close" : options.get(i);
+                if (!choice.equals("Print Receipt") && !choice.equals("Save as PDF")) break;
+                exportReceipt(slip, "Request #" + id, choice.equals("Print Receipt"));
+            }
+            if (choice.equals("Close")) return;
+            if (choice.equals("Approve")) Dao.approveRequest(id);
             else {
                 String why = reason("Reject Request", "Why is this request rejected? The staff member will see the reason.");
                 if (why == null) return;
