@@ -160,6 +160,11 @@ public class Dao {
         try (Connection c = Db.get()) { audit(c, e, true); }
         catch (SQLException ex) { throw new RuntimeException(ex.getMessage(), ex); }
     }
+    /** A printed or saved record, or a failed try. */
+    public static void logExport(String record, String details, Exception failure) {
+        if (failure == null) log("EXPORT", record, details);
+        else failed(new Entry(actor, "EXPORT", record, details), failure);
+    }
     public static void logout() { log("LOG OUT", "User", ""); }
     // shortcut: loads and searches only the newest 2000 entries, page through the table if older ones are needed
     public static List<Object[]> auditLog() {
@@ -985,24 +990,40 @@ public class Dao {
         return rows("SELECT p.id,b.full_name,p.amount,p.method,p.reference,IF(p.verified,'YES','NO'),p.recorded_by,p.paid_at FROM payments p " +
                     "JOIN loans l ON l.id=p.loan_id JOIN borrowers b ON b.id=l.borrower_id ORDER BY p.id DESC");
     }
-    public static void addPayment(int loanId, double amt, String method, String ref, boolean verified, String by) {
+    /** cash = the bills handed over, which may be more than amt; null if not given. Only amt counts. Returns the payment ID. */
+    public static int addPayment(int loanId, double amt, String method, String ref, boolean verified, String by, BigDecimal cash) {
         adminOnly();
-        Entry entry = new Entry(by, "RECORD PAYMENT", "Payment #", paymentText(loanId, amt, method, ref) + (verified ? "" : ", not verified"));
-        tx(entry, c -> {
-            insertPayment(c, entry, loanId, amt, method, ref, verified, by, null);
-            return null;
-        });
+        Entry entry = new Entry(by, "RECORD PAYMENT", "Payment #", paymentText(loanId, amt, method, ref, cash) + (verified ? "" : ", not verified"));
+        return tx(entry, c -> insertPayment(c, entry, loanId, amt, method, ref, verified, by, null));
     }
-    private static String paymentText(int loanId, double amt, String method, String ref) {
-        return Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId);
+    /** requestSlip reads the loan, the borrower and the cash back from this text. */
+    private static String paymentText(int loanId, double amt, String method, String ref, BigDecimal cash) {
+        BigDecimal change = cash == null ? BigDecimal.ZERO : cash.subtract(BigDecimal.valueOf(amt));
+        if (change.signum() < 0) throw new IllegalArgumentException("The cash received is less than the amount being paid.");
+        return Theme.php(amt) + " " + method + (ref.isBlank() ? "" : " ref " + ref) + " for " + loanLabel(loanId)
+                + (cash == null ? "" : ", cash received " + Theme.php(cash) + ", change " + Theme.php(change));
+    }
+    public static ReceiptSlip paymentSlip(int id, BigDecimal cash) {
+        List<Object[]> r = rows("SELECT DATE_FORMAT(p.paid_at,'%Y-%m-%d %H:%i'),b.full_name,p.amount,p.loan_id,p.method,p.reference," +
+                "IFNULL(u.full_name,p.recorded_by),IF(p.verified,'','Payment not yet verified') FROM payments p JOIN loans l ON l.id=p.loan_id " +
+                "JOIN borrowers b ON b.id=l.borrower_id LEFT JOIN users u ON u.username=p.recorded_by WHERE p.id=?", id);
+        if (r.isEmpty()) throw new IllegalArgumentException("This payment no longer exists.");
+        Object[] x = r.get(0);
+        return new ReceiptSlip(String.format("P-%06d", id), (String) x[0], (String) x[1], (BigDecimal) x[2], "Loan #" + x[3],
+                paidBy(x[4], x[5]), cash, (String) x[6], (String) x[7]);
+    }
+    private static String paidBy(Object method, Object ref) {
+        return "GCASH".equals(method) ? "GCash, ref. no. " + ref : "Cash";
     }
     /** paidAt = when the money was received; null means now. */
-    private static void insertPayment(Connection c, Entry entry, int loanId, double amt, String method, String ref, boolean verified,
+    private static int insertPayment(Connection c, Entry entry, int loanId, double amt, String method, String ref, boolean verified,
             String by, String paidAt) throws SQLException {
         BigDecimal balance = checkPayment(c, loanId, amt, BigDecimal.ZERO);
         exec(c, "INSERT INTO payments(loan_id,amount,method,reference,verified,recorded_by,paid_at) VALUES(?,?,?,?,?,?,IFNULL(?,NOW()))",
                 loanId, amt, method, ref, verified, by, paidAt);
+        int id = (int) lastId(c);
         audit(c, entry.changed("Loan balance: " + Theme.php(balance), loanBalance(c, loanId)), true);
+        return id;
     }
     /** Refuses more than the loan still needs. waiting = other money already received but not counted. Returns the balance. */
     private static BigDecimal checkPayment(Connection c, int loanId, double amt, BigDecimal waiting) throws SQLException {
@@ -1088,18 +1109,30 @@ public class Dao {
                 "r.details,r.decided_by,r.decided_at,r.reason FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
                 "WHERE ? OR r.submitted_by=? ORDER BY r.status='PENDING' DESC,r.id DESC LIMIT 2000", admin, actor);
     }
-    /** The receipt photo (JPEG). Opening one is logged, because it shows borrower data. */
+    /** The receipt photo (JPEG) of a loan; empty for a payment, which has a requestSlip instead (older ones have a photo). Opening one is logged, because it shows borrower data. */
     public static byte[] receipt(int id) {
         List<Object[]> r = rows("SELECT receipt FROM approval_requests WHERE id=? AND (? OR submitted_by=?)", id, admin, actor);
         if (r.isEmpty()) throw new IllegalArgumentException("This request no longer exists.");
         log("VIEW", "Request #" + id, "Opened the receipt");
         return (byte[]) r.get(0)[0];
     }
-    private static void needReceipt(byte[] receipt) {
-        if (receipt == null || receipt.length == 0) throw new IllegalArgumentException("A photo of the receipt is required.");
+    private static final java.util.regex.Pattern PAYMENT_TEXT =
+            java.util.regex.Pattern.compile(".* for loan #(\\d+) of (.*?)(?:, cash received PHP ([\\d,.]+), change PHP [\\d,.]+)?");
+    /** Receipt of a payment request. Who paid comes from the saved details, so it still works if the loan was deleted. */
+    public static ReceiptSlip requestSlip(int id) {
+        List<Object[]> r = rows("SELECT DATE_FORMAT(r.submitted_at,'%Y-%m-%d %H:%i'),r.amount,r.method,r.reference,IFNULL(u.full_name,r.submitted_by)," +
+                "r.status,r.details FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
+                "WHERE r.id=? AND r.type='PAYMENT' AND (? OR r.submitted_by=?)", id, admin, actor);
+        if (r.isEmpty()) throw new IllegalArgumentException("This request no longer exists.");
+        Object[] x = r.get(0);
+        java.util.regex.Matcher m = PAYMENT_TEXT.matcher((String) x[6]);
+        if (!m.matches()) throw new IllegalStateException("The details of this payment could not be read.");
+        String note = "PENDING".equals(x[5]) ? "Waiting for admin approval" : "REJECTED".equals(x[5]) ? "REJECTED: not a valid receipt" : "";
+        return new ReceiptSlip(String.format("R-%06d", id), (String) x[0], m.group(2), (BigDecimal) x[1], "Loan #" + m.group(1),
+                paidBy(x[2], x[3]), m.group(3) == null ? null : new BigDecimal(m.group(3).replace(",", "")), (String) x[4], note);
     }
     public static void submitLoan(int borrowerId, double amount, String due, String purpose, byte[] receipt) {
-        needReceipt(receipt);
+        if (receipt == null || receipt.length == 0) throw new IllegalArgumentException("A photo of the receipt is required.");
         Entry e = loanEntry("SUBMIT LOAN", "Request #", borrowerId, amount, due, purpose);
         tx(e, c -> {
             BigDecimal available = lockPool(c);
@@ -1113,16 +1146,17 @@ public class Dao {
             return null;
         });
     }
-    public static void submitPayment(int loanId, double amt, String method, String ref, byte[] receipt) {
-        needReceipt(receipt);
-        Entry e = new Entry(actor, "SUBMIT PAYMENT", "Request #", paymentText(loanId, amt, method, ref));
-        tx(e, c -> {
+    /** cash as in addPayment. Returns the request ID. */
+    public static int submitPayment(int loanId, double amt, String method, String ref, BigDecimal cash) {
+        Entry e = new Entry(actor, "SUBMIT PAYMENT", "Request #", paymentText(loanId, amt, method, ref, cash));
+        return tx(e, c -> {
             decimal(c, "SELECT amount FROM loans WHERE id=? FOR UPDATE", loanId);
             checkPayment(c, loanId, amt, decimal(c, "SELECT IFNULL(SUM(amount),0) FROM approval_requests WHERE type='PAYMENT' AND status='PENDING' AND loan_id=?", loanId));
             exec(c, "INSERT INTO approval_requests(type,loan_id,amount,method,reference,details,receipt,submitted_by) VALUES('PAYMENT',?,?,?,?,?,?,?)",
-                    loanId, amt, method, ref, cut(e.details, 500), receipt, actor);
+                    loanId, amt, method, ref, cut(e.details, 500), new byte[0], actor);
+            int id = (int) lastId(c);
             audit(c, e, true);
-            return null;
+            return id;
         });
     }
     /** Releases the loan or counts the payment, dated when the staff member submitted it. */
@@ -1155,7 +1189,7 @@ public class Dao {
                     } else if (approve) {
                         int loan = r.getInt(3);
                         if (loan == 0) throw new IllegalArgumentException("The loan was deleted, so this can only be rejected.");
-                        insertPayment(c, new Entry(actor, "RECORD PAYMENT", "Payment #", paymentText(loan, amount, r.getString(7), r.getString(8)) + from),
+                        insertPayment(c, new Entry(actor, "RECORD PAYMENT", "Payment #", r.getString(9) + from),
                                 loan, amount, r.getString(7), r.getString(8), true, by, at);
                     }
                 }
