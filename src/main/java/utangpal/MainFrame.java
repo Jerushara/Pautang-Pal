@@ -20,7 +20,6 @@ import javax.swing.BoxLayout;
 import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
-import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
@@ -739,21 +738,17 @@ void borrowerForm(int id, Object[] row) {
             cash.setEnabled("CASH".equals(m.getSelectedItem()));
             if (!cash.isEnabled()) cash.setText("");
         });
-        JCheckBox ok = new JCheckBox("Yes, I have seen the receipt / cash");
-        String[] labels = {"Payment type", "Amount (PHP)", "Left to pay after this", "Method", "Cash received (PHP)", "Change", "GCash reference no.", "Verified?"};
+        String[] labels = {"Payment type", "Amount (PHP)", "Left to pay after this", "Method", "Cash received (PHP)", "Change", "GCash reference no."};
         int saved = -1;
         BigDecimal given = null;
         while (saved < 0) try {
             if (!form(Dao.admin ? "Record Payment" : "Submit Payment for Approval",
-                    Dao.admin ? labels : java.util.Arrays.copyOf(labels, 7), type, amt, preview, m, cash, change, ref, ok)) return;
+                    labels, type, amt, preview, m, cash, change, ref)) return;
             double v = amount(amt.getText());
             if (type.getSelectedIndex() == 1 && BigDecimal.valueOf(v).compareTo(left) >= 0)
                 throw new Exception("A partial payment must be less than " + Theme.php(left) + ". Choose Full payment to pay everything.");
             String method = (String) m.getSelectedItem();
-            if (method.equals("GCASH")) {
-                if (ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
-                if (Dao.admin && !ok.isSelected()) throw new Exception("Verify the GCash receipt first, then tick 'Verified'.");
-            }
+            if (method.equals("GCASH") && ref.getText().isBlank()) throw new Exception("GCash reference number is required.");
             given = cash.getText().isBlank() ? null : BigDecimal.valueOf(amount(cash.getText()));
             if (given != null && given.compareTo(BigDecimal.valueOf(v)) < 0)
                 throw new Exception("The cash received is less than the amount being paid. Choose Partial payment if they cannot pay everything.");
@@ -763,15 +758,14 @@ void borrowerForm(int id, Object[] row) {
                     + (given == null ? "" : "\nCash received: " + Theme.php(given) + "\nChange to give: " + change.getText())
                     + "\nLeft to pay after this: " + preview.getText() + "\n\nIs this correct?",
                     "Confirm Payment", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[1]) != 0) continue;
-            saved = Dao.admin ? Dao.addPayment(id, v, method, ref.getText().trim(), ok.isSelected(), who, given)
+            saved = Dao.admin ? Dao.addPayment(id, v, method, ref.getText().trim(), true, who, given)
                     : Dao.submitPayment(id, v, method, ref.getText().trim(), given);
         } catch (Exception e) { err(e); }
         // Outside the loop: an error from here on must not reopen the form, or the payment could be entered twice.
         try {
             refreshAll();   // balance recalculates instantly (computed in the database view)
             showReceipt(Dao.admin ? Dao.paymentSlip(saved, given) : Dao.requestSlip(saved), (Dao.admin ? "Payment #" : "Request #") + saved,
-                    !Dao.admin ? "Sent to the admin. The balance goes down once it is approved."
-                    : ok.isSelected() ? "Payment saved." : "Saved as unverified. The balance goes down once you verify it in Transaction Logs.");
+                    Dao.admin ? "Payment saved." : "Sent to the admin. The balance goes down once it is approved.");
         } catch (RuntimeException e) { err(e); }
     }
 
