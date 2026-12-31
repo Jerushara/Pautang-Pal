@@ -3,7 +3,7 @@
 Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 
 ## Features
-- Borrowers, Loans, Payments (CASH / GCASH with reference no. + manual verification); staff loan receipt photos can be selected from a file or captured with a connected webcam
+- Borrowers, Loans, Payments (CASH / GCASH with reference no.); staff loan receipt photos can be selected from a file or captured with a connected webcam
 - Staff approval: staff (the treasurer, the vice president, and any other staff login) can add borrowers, issue loans (each with a photo of the receipt), and record payments received. Nothing they submit changes a balance until the admin opens **Approvals**, checks the receipt, and approves it; a rejection needs a reason. An approved entry is dated when it was submitted. The admin makes staff logins with **+ Staff Login** on that page
 - Separate treasurer login: the treasurer also manages fund sources and event expenses; the admin (officer) also edits and deletes records, verifies payments, and sends notifications. Both see the dashboard, Transaction Logs (loans released, payments, funds added, event expenses), interest log, and audit log
 - Audit Log: who (user ID and role) did what, to which record, when (with time zone), from where (IP address and device), old and new values, reason, and result. Covers logins, password changes and resets, borrowers, loans, payments, funds, expenses, interest, notices, and viewing or copying borrower records, including failed attempts
@@ -18,7 +18,7 @@ Java Swing + MySQL. Event-driven (ActionListeners + javax.swing.Timer).
 - Monthly interest (fixed 5%) auto-applied by Timer sa unpaid balance; naa'y Interest Log
 - Payments can be full or partial: choose the payment type when recording or submitting one. The rest stays owed, and a loan that is partly paid and not yet overdue shows as PARTIAL
 - Change and receipts: type the cash handed over (such as a 1000 bill) and the form shows the change; only the amount being paid counts. After a confirmation the payment is saved and its receipt can be printed or saved as a PDF. A staff receipt says it is waiting for approval until the admin approves it, and can be opened again from **My Requests**
-- Balance = principal + interest - verified payments (automatic, instant). Unverified cash lowers the balance only after an officer clicks Verify Payment in Transaction Logs; until then monthly interest still counts the full balance
+- Balance = principal + interest - verified payments (automatic, instant). A payment the admin records counts right away. Older payments saved as unverified lower the balance only after an officer clicks Verify Payment in Transaction Logs; until then monthly interest still counts the full balance
 - Gmail notifications: near-due ug kung na-apply ang interest; naa'y Notifications Log
 - Login protection: five consecutive incorrect passwords for an account trigger a five-minute cooldown
 - Forgot-password recovery: emailed reset code or three configured recovery questions (offline, but still requires access to the MySQL database)
