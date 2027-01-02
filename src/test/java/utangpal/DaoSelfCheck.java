@@ -135,7 +135,6 @@ public class DaoSelfCheck {
     }
     /** Staff and treasurer entries wait for the admin. */
     static void approvals(int first, String due, String tag) {
-        byte[] photo = {1, 2, 3};
         String staff = "vp" + tag;
         Dao.addStaff(staff, "Vice President", "password1");
         refused(() -> Dao.addStaff(staff, "Copy", "password1"), "double username");
@@ -144,20 +143,24 @@ public class DaoSelfCheck {
 
         check(Dao.login(staff, "password1") && !Dao.admin && !Dao.treasurer, "staff logs in");
         refused(() -> Dao.addLoan(first, 500, due, ""), "staff releasing a loan directly");
-        refused(() -> Dao.submitLoan(first, 500, due, "", null), "request without a receipt");
-        Dao.submitLoan(first, 500, due, "Books", photo);
-        int request = id(Dao.requests().get(0));
+        int request = Dao.submitLoan(first, 500, due, "Books");
+        check(request == id(Dao.requests().get(0)), "submitting returns the request");
         check(audit(0).contains("SUBMIT LOAN") && audit(0).contains("Request #" + request) && audit(0).contains(staff), "submission is audited");
         check(Dao.loans().size() == loansBefore && available() == free, "a waiting loan does not count");
-        refused(() -> Dao.submitLoan(first, free - 499, due, "", photo), "waiting loans above the available fund");
+        refused(() -> Dao.submitLoan(first, free - 499, due, ""), "waiting loans above the available fund");
         refused(() -> Dao.approveRequest(request), "staff approving");
-        check(java.util.Arrays.equals(Dao.receipt(request), photo), "receipt is kept");
+        check(Dao.receipt(request).length == 0, "a loan needs no photo");
+        ReceiptSlip lent = Dao.requestSlip(request);
+        check(lent.receivedBy().equals(Dao.rows("SELECT full_name FROM borrowers WHERE id=?", first).get(0)[0]) && lent.releasedBy().equals("Vice President")
+                && lent.amount().intValue() == 500 && lent.purpose().equals("Loan due " + due + ", 5% monthly interest") && lent.note().startsWith("Waiting"), "receipt of a waiting loan");
 
         check(Dao.login("treasurer", "treasurer123") && Dao.requests().stream().noneMatch(r -> id(r) == request), "staff see only their own requests");
         refused(() -> Dao.receipt(request), "opening another person's receipt");
+        refused(() -> Dao.requestSlip(request), "another person's loan receipt");
         check(Dao.login("admin", "admin123"), "admin");
         Dao.exec("UPDATE approval_requests SET submitted_at=NOW()-INTERVAL 3 DAY WHERE id=?", request);
         Dao.approveRequest(request);
+        check(Dao.requestSlip(request).note().isEmpty(), "receipt of an approved loan has no warning");
         int loan = id(Dao.loans().get(0));
         check(balance(loan) == 500 && available() == free - 500, "an approved loan counts");
         check(Dao.loan(loan)[4].toString().equals(Dao.rows("SELECT CURDATE()-INTERVAL 3 DAY").get(0)[0].toString()), "lent on the day it was submitted");
@@ -195,7 +198,6 @@ public class DaoSelfCheck {
         Dao.rejectRequest(orphan, "loan deleted");
         check(available() == free, "funds are back");
         change(first, due);
-        photoFits();
     }
     /** Paying with a bigger bill: only the amount counts, and the change is on record. */
     static void change(int borrower, String due) {
@@ -215,24 +217,6 @@ public class DaoSelfCheck {
         catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         Dao.deletePayment(id, "x");
         Dao.deleteLoan(loan, "x");
-    }
-    /** A large, noisy photo still fits MySQL's packet limit. */
-    static void photoFits() {
-        try {
-            java.awt.image.BufferedImage big = new java.awt.image.BufferedImage(3000, 2000, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-            java.util.Random rnd = new java.util.Random(1);
-            for (int x = 0; x < 3000; x++) for (int y = 0; y < 2000; y++) big.setRGB(x, y, rnd.nextInt());
-            byte[] captured = Receipt.encode(big);
-            check(captured.length <= Receipt.MAX_BYTES
-                    && javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(captured)) != null,
-                    "captured photo is compressed to a readable JPEG");
-            java.io.File f = java.io.File.createTempFile("receipt", ".png");
-            javax.imageio.ImageIO.write(big, "png", f);
-            check(Receipt.read(f).length <= Receipt.MAX_BYTES, "photo is shrunk");
-            java.nio.file.Files.writeString(f.toPath(), "not a photo");
-            try { Receipt.read(f); check(false, "text accepted as a photo"); } catch (java.io.IOException expected) { }
-            f.delete();
-        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
     static double balance(int loan) { return ((Number) Dao.loanInfo(loan).get(0)[2]).doubleValue(); }
     static double available() { return Dao.totalFundAvailable().doubleValue(); }
