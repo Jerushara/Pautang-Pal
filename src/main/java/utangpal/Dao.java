@@ -1010,7 +1010,7 @@ public class Dao {
         if (r.isEmpty()) throw new IllegalArgumentException("This payment no longer exists.");
         Object[] x = r.get(0);
         return new ReceiptSlip(String.format("P-%06d", id), (String) x[0], (String) x[1], (BigDecimal) x[2], "Loan #" + x[3],
-                paidBy(x[4], x[5]), cash, (String) x[6], (String) x[7]);
+                paidBy(x[4], x[5]), cash, (String) x[6], null, (String) x[7]);
     }
     private static String paidBy(Object method, Object ref) {
         return "GCASH".equals(method) ? "GCash, ref. no. " + ref : "Cash";
@@ -1109,7 +1109,7 @@ public class Dao {
                 "r.details,r.decided_by,r.decided_at,r.reason FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
                 "WHERE ? OR r.submitted_by=? ORDER BY r.status='PENDING' DESC,r.id DESC LIMIT 2000", admin, actor);
     }
-    /** The receipt photo (JPEG) of a loan; empty for a payment, which has a requestSlip instead (older ones have a photo). Opening one is logged, because it shows borrower data. */
+    /** The receipt photo (JPEG) of an old request; empty for newer ones, which have a requestSlip instead. Opening one is logged, because it shows borrower data. */
     public static byte[] receipt(int id) {
         List<Object[]> r = rows("SELECT receipt FROM approval_requests WHERE id=? AND (? OR submitted_by=?)", id, admin, actor);
         if (r.isEmpty()) throw new IllegalArgumentException("This request no longer exists.");
@@ -1118,32 +1118,37 @@ public class Dao {
     }
     private static final java.util.regex.Pattern PAYMENT_TEXT =
             java.util.regex.Pattern.compile(".* for loan #(\\d+) of (.*?)(?:, cash received PHP ([\\d,.]+), change PHP [\\d,.]+)?");
-    /** Receipt of a payment request. Who paid comes from the saved details, so it still works if the loan was deleted. */
+    private static final java.util.regex.Pattern LOAN_TEXT = java.util.regex.Pattern.compile("(.*), PHP [\\d,.]+, due \\S+");
+    /** Receipt of a request. The borrower comes from the saved details, so it still works if the loan or borrower was deleted. */
     public static ReceiptSlip requestSlip(int id) {
         List<Object[]> r = rows("SELECT DATE_FORMAT(r.submitted_at,'%Y-%m-%d %H:%i'),r.amount,r.method,r.reference,IFNULL(u.full_name,r.submitted_by)," +
-                "r.status,r.details FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
-                "WHERE r.id=? AND r.type='PAYMENT' AND (? OR r.submitted_by=?)", id, admin, actor);
+                "r.status,r.details,r.type,r.due_date FROM approval_requests r LEFT JOIN users u ON u.username=r.submitted_by " +
+                "WHERE r.id=? AND (? OR r.submitted_by=?)", id, admin, actor);
         if (r.isEmpty()) throw new IllegalArgumentException("This request no longer exists.");
         Object[] x = r.get(0);
-        java.util.regex.Matcher m = PAYMENT_TEXT.matcher((String) x[6]);
-        if (!m.matches()) throw new IllegalStateException("The details of this payment could not be read.");
+        boolean loan = "LOAN".equals(x[7]);
+        java.util.regex.Matcher m = (loan ? LOAN_TEXT : PAYMENT_TEXT).matcher((String) x[6]);
+        if (!m.matches()) throw new IllegalStateException("The details of this request could not be read.");
         String note = "PENDING".equals(x[5]) ? "Waiting for admin approval" : "REJECTED".equals(x[5]) ? "REJECTED: not a valid receipt" : "";
+        if (loan) return new ReceiptSlip(String.format("R-%06d", id), (String) x[0], "JPCS-OCC", (BigDecimal) x[1],
+                "Loan due " + x[8] + ", " + (int) MONTHLY_RATE + "% monthly interest", null, null, m.group(1), (String) x[4], note);
         return new ReceiptSlip(String.format("R-%06d", id), (String) x[0], m.group(2), (BigDecimal) x[1], "Loan #" + m.group(1),
-                paidBy(x[2], x[3]), m.group(3) == null ? null : new BigDecimal(m.group(3).replace(",", "")), (String) x[4], note);
+                paidBy(x[2], x[3]), m.group(3) == null ? null : new BigDecimal(m.group(3).replace(",", "")), (String) x[4], null, note);
     }
-    public static void submitLoan(int borrowerId, double amount, String due, String purpose, byte[] receipt) {
-        if (receipt == null || receipt.length == 0) throw new IllegalArgumentException("A photo of the receipt is required.");
+    /** Returns the request ID. */
+    public static int submitLoan(int borrowerId, double amount, String due, String purpose) {
         Entry e = loanEntry("SUBMIT LOAN", "Request #", borrowerId, amount, due, purpose);
-        tx(e, c -> {
+        return tx(e, c -> {
             BigDecimal available = lockPool(c);
             BigDecimal waiting = (BigDecimal) rows("SELECT IFNULL(SUM(amount),0) FROM approval_requests WHERE type='LOAN' AND status='PENDING'").get(0)[0];
             if (BigDecimal.valueOf(amount).compareTo(available.subtract(waiting)) > 0)
                 throw new IllegalArgumentException("Insufficient funds. Available: " + Theme.php(available)
                         + (waiting.signum() > 0 ? ", with " + Theme.php(waiting) + " in loans waiting for approval" : "") + ".");
             exec(c, "INSERT INTO approval_requests(type,borrower_id,amount,due_date,purpose,details,receipt,submitted_by) VALUES('LOAN',?,?,?,?,?,?,?)",
-                    borrowerId, amount, java.sql.Date.valueOf(due), purpose, cut(e.details, 500), receipt, actor);
+                    borrowerId, amount, java.sql.Date.valueOf(due), purpose, cut(e.details, 500), new byte[0], actor);
+            int id = (int) lastId(c);
             audit(c, e, true);
-            return null;
+            return id;
         });
     }
     /** cash as in addPayment. Returns the request ID. */

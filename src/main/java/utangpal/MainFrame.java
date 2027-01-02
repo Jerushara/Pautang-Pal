@@ -9,7 +9,6 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
-import java.awt.image.BufferedImage;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -22,7 +21,6 @@ import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
-import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -38,10 +36,6 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.filechooser.FileNameExtensionFilter;
-
-import com.github.sarxos.webcam.Webcam;
-import com.github.sarxos.webcam.WebcamException;
-import com.github.sarxos.webcam.WebcamPanel;
 
 public class MainFrame extends JFrame {
     final CardLayout cards = new CardLayout();
@@ -677,10 +671,9 @@ void borrowerForm(int id, Object[] row) {
         JLabel available = new JLabel(Theme.php(Dao.totalFundAvailable()));
         JTextField amt = field(row[1]), why = field(row[3]);
         DatePickerField due = new DatePickerField(id < 0 ? LocalDate.now().plusDays(30) : LocalDate.parse(row[2].toString()));
-        ReceiptButton receipt = new ReceiptButton();
-        String[] labels = {"Borrower", "Available funds", "Amount (PHP)", "Due date", "Purpose", "Receipt photo"};
+        String[] labels = {"Borrower", "Available funds", "Amount (PHP)", "Due date", "Purpose"};
         while (form(!Dao.admin ? "Submit Loan for Approval (5% monthly interest)" : id < 0 ? "New Loan (5% monthly interest)" : "Edit Loan",
-                Dao.admin ? java.util.Arrays.copyOf(labels, 5) : labels, cb, available, amt, due, why, receipt)) try {
+                labels, cb, available, amt, due, why)) try {
             Integer bid = null;
             for (java.util.Map.Entry<String, Integer> en : byName.entrySet())
                 if (en.getKey().equalsIgnoreCase(cb.getText().trim())) { bid = en.getValue(); break; }
@@ -689,8 +682,13 @@ void borrowerForm(int id, Object[] row) {
             LocalDate dueDate = due.getDate();
             if (id < 0 && dueDate.isBefore(LocalDate.now())) throw new Exception("The due date has already passed.");
             if (!Dao.admin) {
-                Dao.submitLoan(bid, a, dueDate.toString(), why.getText().trim(), receipt.jpeg);
-                msg("Sent to the admin. The loan counts once it is approved.");
+                int sent = Dao.submitLoan(bid, a, dueDate.toString(), why.getText().trim());
+                // Its own try: an error from here on must not reopen the form, or the loan could be submitted twice.
+                try {
+                    refreshAll();
+                    showReceipt(Dao.requestSlip(sent), "Request #" + sent, "Sent to the admin. The loan counts once it is approved. Ask the borrower to sign the printed receipt.");
+                } catch (RuntimeException e) { err(e); }
+                return;
             } else if (id < 0) Dao.addLoan(bid, a, dueDate.toString(), why.getText().trim());
             else {
                 String reason = reason("Edit Loan", new BigDecimal(row[1].toString()).compareTo(BigDecimal.valueOf(a)) == 0 ? "Why is this loan changing?"
@@ -821,117 +819,6 @@ void borrowerForm(int id, Object[] row) {
     }
 
     // ---------------- Approvals ----------------
-    /** Form field that selects or captures a receipt photo. */
-    private class ReceiptButton extends JPanel {
-        byte[] jpeg;
-
-        ReceiptButton() {
-            super(new FlowLayout(FlowLayout.LEFT, 6, 0));
-            setOpaque(false);
-            JButton choose = Theme.btn("Choose a file...", Theme.GREEN);
-            JButton camera = Theme.btn("Take a picture", Theme.INDIGO);
-            for (JButton button : new JButton[]{choose, camera}) {
-                button.setFont(Theme.sans(Font.BOLD, 12f));
-                button.setMargin(new java.awt.Insets(4, 8, 4, 8));
-                add(button);
-            }
-            choose.addActionListener(e -> {
-                JFileChooser pick = new JFileChooser();
-                pick.setFileFilter(new FileNameExtensionFilter("Photos (JPG, PNG)", "jpg", "jpeg", "png"));
-                if (pick.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-                try {
-                    jpeg = Receipt.read(pick.getSelectedFile());
-                    choose.setText(pick.getSelectedFile().getName());
-                    choose.setToolTipText(pick.getSelectedFile().getName());
-                    camera.setText("Take a picture");
-                } catch (java.io.IOException ex) { err(ex); }
-            });
-            camera.addActionListener(e -> captureFromCamera(choose, camera));
-        }
-
-        private void captureFromCamera(JButton choose, JButton camera) {
-            Webcam webcam;
-            try {
-                webcam = Webcam.getDefault();
-            } catch (WebcamException ex) {
-                err(ex);
-                return;
-            }
-            if (webcam == null) {
-                err(new Exception("No camera was detected. Connect or enable a webcam and try again."));
-                return;
-            }
-
-            WebcamPanel preview = new WebcamPanel(webcam);
-            preview.setPreferredSize(new Dimension(640, 480));
-            preview.setFPSDisplayed(false);
-            preview.setImageSizeDisplayed(false);
-            preview.setDisplayDebugInfo(false);
-            preview.setMirrored(true);
-
-            JLabel status = new JLabel("Starting camera...");
-            JButton take = Theme.btn("Capture", Theme.GREEN);
-            JButton cancel = Theme.btn("Cancel", Theme.MUTED);
-            take.setEnabled(false);
-
-            JPanel content = new JPanel(new BorderLayout(0, 10));
-            content.setBorder(new EmptyBorder(12, 12, 12, 12));
-            content.add(preview, BorderLayout.CENTER);
-            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-            actions.add(take);
-            actions.add(cancel);
-            JPanel footer = new JPanel(new BorderLayout(10, 0));
-            footer.add(status, BorderLayout.CENTER);
-            footer.add(actions, BorderLayout.EAST);
-            content.add(footer, BorderLayout.SOUTH);
-
-            JDialog dialog = new JDialog(MainFrame.this, "Take receipt picture", true);
-            dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
-            dialog.setContentPane(content);
-            dialog.pack();
-            dialog.setLocationRelativeTo(MainFrame.this);
-
-            int[] waitTicks = {0};
-            javax.swing.Timer ready = new javax.swing.Timer(250, null);
-            ready.addActionListener(e -> {
-                if (webcam.isOpen()) {
-                    take.setEnabled(true);
-                    status.setText("Camera ready.");
-                    ready.stop();
-                } else if (++waitTicks[0] >= 40) {
-                    status.setText("Camera unavailable. Check its connection or permissions.");
-                    ready.stop();
-                }
-            });
-            take.addActionListener(e -> {
-                BufferedImage image = webcam.getImage();
-                if (image == null) {
-                    status.setText("Waiting for a camera image. Try again in a moment.");
-                    return;
-                }
-                try {
-                    jpeg = Receipt.encode(image);
-                    choose.setText("Photo captured");
-                    choose.setToolTipText("Photo captured from camera");
-                    camera.setText("Retake picture");
-                    dialog.dispose();
-                } catch (java.io.IOException ex) {
-                    err(ex);
-                }
-            });
-            cancel.addActionListener(e -> dialog.dispose());
-            try {
-                ready.start();
-                dialog.setVisible(true);
-            } catch (WebcamException ex) {
-                err(ex);
-            } finally {
-                ready.stop();
-                preview.stop();
-            }
-        }
-    }
-
     /** Shows the receipt; the admin can approve or reject a request that is still waiting. */
     void reviewRequest() {
         int id = approvals.selectedId();
@@ -948,7 +835,7 @@ void borrowerForm(int id, Object[] row) {
             text.setWrapStyleWord(true);
             p.add(text, BorderLayout.NORTH);
             byte[] jpeg = Dao.receipt(id);
-            ReceiptSlip slip = jpeg.length == 0 ? Dao.requestSlip(id) : null;   // payments have no photo, except old ones
+            ReceiptSlip slip = jpeg.length == 0 ? Dao.requestSlip(id) : null;   // only old requests have a photo
             if (slip != null) p.add(picture(slip), BorderLayout.CENTER);
             else {
                 ImageIcon image = new ImageIcon(jpeg);

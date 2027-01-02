@@ -18,9 +18,12 @@ import java.util.zip.DeflaterOutputStream;
 
 import javax.swing.Icon;
 
-/** A payment receipt laid out like the paper one. The screen, the printer and the PDF all use the same drawing. */
+/**
+ * A receipt laid out like the paper one. The screen, the printer and the PDF all use the same drawing.
+ * receivedBy got the money: staff for a payment, the borrower for a loan. releasedBy = who handed out a loan, null for a payment.
+ */
 record ReceiptSlip(String no, String date, String from, BigDecimal amount, String purpose, String method, BigDecimal cash,
-        String receivedBy, String note) {
+        String receivedBy, String releasedBy, String note) {
     static final int W = 420, H = 298;   // A6 landscape, in points
     private static final int LEFT = 26, RIGHT = W - 26;
 
@@ -43,8 +46,8 @@ record ReceiptSlip(String no, String date, String from, BigDecimal amount, Strin
         line(g, "Date", date, 220, 80, RIGHT);
         line(g, "Received from", from, LEFT, 108, RIGHT);
         line(g, "the sum of", words(amount), LEFT, 136, RIGHT);
-        line(g, "as payment for", purpose, LEFT, 164, RIGHT);
-        line(g, "paid by", method, LEFT, 192, RIGHT);
+        line(g, releasedBy == null ? "as payment for" : "for", purpose, LEFT, 164, RIGHT);
+        line(g, releasedBy == null ? "paid by" : "released by", releasedBy == null ? method : releasedBy, LEFT, 192, RIGHT);
         g.setFont(Theme.sans(Font.BOLD, 20));
         g.drawString(Theme.peso(amount), LEFT, 230);
         if (cash != null) {
